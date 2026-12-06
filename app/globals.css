@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@font-face {
+  font-family: "Sultan K Medium";
+  src:
+    local("Sultan K Medium"),
+    local("Sultan-K-Medium"),
+    local("Sultan Medium"),
+    url("/fonts/SultanK-Medium.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "B Nazanin";
+  src:
+    local("B Nazanin"),
+    local("BNazanin"),
+    url("/fonts/BNazanin-Regular.woff2") format("woff2");
+  font-weight: 400 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "B Nazanin";
+  src:
+    local("B Nazanin Bold"),
+    local("BNazanin Bold"),
+    local("B Nazanin"),
+    url("/fonts/BNazanin-Bold.woff2") format("woff2");
+  font-weight: 600 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme inline {
+  --font-sans: "B Nazanin", "Sultan K Medium", var(--font-vazirmatn), Tahoma, sans-serif;
+  --font-display: "Sultan K Medium", "B Nazanin", var(--font-vazirmatn), Tahoma, sans-serif;
+}
+
+@layer base {
+  html {
+    direction: rtl;
+    font-size: 17px;
+    font-family: "B Nazanin", "Sultan K Medium", var(--font-vazirmatn), Tahoma, sans-serif;
+    background-color: #f2f6f8;
+    color: #0f2537;
+  }
+
+  body {
+    font-family: "B Nazanin", "Sultan K Medium", var(--font-vazirmatn), Tahoma, sans-serif;
+    background-color: #f2f6f8;
+    color: #0f2537;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Sultan K Medium", "B Nazanin", var(--font-vazirmatn), Tahoma, sans-serif;
+    letter-spacing: 0;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font-family: inherit;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for tables and Gantt */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #edf2f5;
+}
+::-webkit-scrollbar-thumb {
+  background: #c2d1dc;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a9b9;
+}

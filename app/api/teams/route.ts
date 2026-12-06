@@ -1,0 +1,372 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { requireProjectAccess } from '@/lib/auth';
+import { mutateDatabase } from '@/lib/db';
+import { computeOverallSkillScore } from '@/lib/recommendations';
+import { createDefaultRolePermissions, PROJECT_ROLE_LABELS } from '@/lib/rbac';
+import type {
+  DisciplineKey,
+  PermissionKey,
+  ProjectRole,
+  ScoreRevisionRecord,
+} from '@/lib/types';
+
+export async function POST(req: NextRequest) {
+  const body = (await req.json().catch(() => ({}))) as {
+    action?:
+      | 'upsert_user'
+      | 'update_membership'
+      | 'update_role_permissions'
+      | 'save_skill_assessment'
+      | 'update_rubric_criteria'
+      | 'create_score_revision'
+      | 'review_score_revision';
+    projectId?: string;
+    userId?: string;
+    fullName?: string;
+    jobTitle?: string;
+    email?: string;
+    phone?: string;
+    primaryDiscipline?: DisciplineKey;
+    weeklyCapacityHours?: number;
+    teamId?: string;
+    projectRole?: ProjectRole;
+    role?: ProjectRole;
+    permissions?: Partial<Record<PermissionKey, boolean>>;
+    discipline?: DisciplineKey;
+    scores?: Record<string, number>;
+    notes?: string;
+    criteria?: Array<{ id: string; label: string; weight: number }>;
+    // Score revision fields
+    revisionId?: string;
+    criterionId?: string;
+    criterionLabel?: string;
+    previousScore?: number;
+    proposedScore?: number;
+    finalScore?: number;
+    reason?: string;
+    proposedBy?: 'ai' | 'manager';
+    supportingTaskIds?: string[];
+    decision?: 'approved' | 'edited' | 'rejected';
+  };
+
+  const projectId = body.projectId || 'prj_aftab';
+  const requiredPerm: PermissionKey =
+    body.action === 'update_role_permissions' ? 'manage_roles' : 'manage_members';
+
+  const access = requireProjectAccess(req, projectId, requiredPerm);
+  if ('errorStatus' in access) {
+    return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+  }
+
+  const now = new Date().toISOString();
+
+  if (body.action === 'upsert_user') {
+    if (!body.fullName?.trim() || !body.jobTitle?.trim()) {
+      return NextResponse.json({ error: 'نام کامل و عنوان شغلی الزامی است.' }, { status: 400 });
+    }
+    const result = await mutateDatabase((db) => {
+      let user = body.userId ? db.users.find((u) => u.id === body.userId) : undefined;
+      if (user) {
+        user.fullName = body.fullName!.trim();
+        user.jobTitle = body.jobTitle!.trim();
+        if (body.email?.trim()) user.email = body.email.trim();
+        if (body.phone !== undefined) user.phone = body.phone.trim();
+        if (body.primaryDiscipline) user.primaryDiscipline = body.primaryDiscipline;
+        if (body.weeklyCapacityHours !== undefined) {
+          user.weeklyCapacityHours = Math.max(8, Math.min(80, Number(body.weeklyCapacityHours)));
+        }
+      } else {
+        const initials = body.fullName!
+          .trim()
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((p) => p[0] || '')
+          .join('');
+        const created = {
+          id: `usr_${Date.now()}`,
+          fullName: body.fullName!.trim(),
+          jobTitle: body.jobTitle!.trim(),
+          email: body.email?.trim() || `user${Date.now()}@jointwork.ir`,
+          phone: body.phone?.trim() || '',
+          avatarInitials: initials || 'ک',
+          avatarColor: '#0E7C7B',
+          primaryDiscipline: body.primaryDiscipline || 'architecture',
+          weeklyCapacityHours: Math.max(8, Math.min(80, Number(body.weeklyCapacityHours) || 40)),
+        };
+        db.users.push(created);
+        user = created;
+      }
+
+      const activeUser = user;
+      if (body.projectRole) {
+        const defaultTeam =
+          body.teamId ||
+          db.teams.find((t) => t.projectId === projectId && t.discipline === activeUser.primaryDiscipline)?.id ||
+          db.teams.find((t) => t.projectId === projectId)?.id ||
+          '';
+        const existingMem = db.memberships.find(
+          (m) => m.projectId === projectId && m.userId === activeUser.id
+        );
+        if (existingMem) {
+          existingMem.projectRole = body.projectRole;
+          if (defaultTeam) existingMem.teamId = defaultTeam;
+        } else {
+          db.memberships.push({
+            id: `mem_${Date.now()}`,
+            projectId,
+            userId: activeUser.id,
+            teamId: defaultTeam,
+            projectRole: body.projectRole,
+          });
+        }
+      }
+
+      return activeUser;
+    });
+    return NextResponse.json({ user: result });
+  }
+
+  if (body.action === 'update_membership') {
+    if (!body.userId || !body.projectRole) {
+      return NextResponse.json({ error: 'کاربر و نقش پروژه الزامی است.' }, { status: 400 });
+    }
+    await mutateDatabase((db) => {
+      const mem = db.memberships.find(
+        (m) => m.projectId === projectId && m.userId === body.userId
+      );
+      const prevRole = mem ? PROJECT_ROLE_LABELS[mem.projectRole] : 'بدون عضویت';
+      if (mem) {
+        mem.projectRole = body.projectRole!;
+        if (body.teamId) mem.teamId = body.teamId;
+      } else {
+        const teamId = body.teamId || db.teams.find((t) => t.projectId === projectId)?.id || '';
+        db.memberships.push({
+          id: `mem_${Date.now()}`,
+          projectId,
+          userId: body.userId!,
+          teamId,
+          projectRole: body.projectRole!,
+        });
+      }
+      const targetUser = db.users.find((u) => u.id === body.userId);
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_mem`,
+        projectId,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'role_updated',
+        title: 'به‌روزرسانی نقش عضو در پروژه',
+        referenceLabel: targetUser?.fullName || body.userId!,
+        beforeValue: prevRole,
+        afterValue: PROJECT_ROLE_LABELS[body.projectRole!],
+        createdAt: now,
+      });
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === 'update_role_permissions') {
+    if (!body.role || !body.permissions) {
+      return NextResponse.json({ error: 'نقش و ماتریس دسترسی الزامی است.' }, { status: 400 });
+    }
+    const updated = await mutateDatabase((db) => {
+      let matrix = db.rolePermissions.find((rp) => rp.projectId === projectId);
+      if (!matrix) {
+        matrix = createDefaultRolePermissions(projectId);
+        db.rolePermissions.push(matrix);
+      }
+      matrix.roles[body.role!] = {
+        ...matrix.roles[body.role!],
+        ...body.permissions!,
+      };
+      // Guard: project_manager always keeps manage_roles & view_project
+      if (body.role === 'project_manager') {
+        matrix.roles.project_manager.manage_roles = true;
+        matrix.roles.project_manager.view_project = true;
+      }
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_perm`,
+        projectId,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'role_updated',
+        title: 'به‌روزرسانی دسترسی‌های نقش پروژه',
+        referenceLabel: PROJECT_ROLE_LABELS[body.role!],
+        createdAt: now,
+      });
+      return matrix;
+    });
+    return NextResponse.json({ rolePermissions: updated });
+  }
+
+  if (body.action === 'update_rubric_criteria') {
+    if (!body.discipline || !Array.isArray(body.criteria) || body.criteria.length === 0) {
+      return NextResponse.json({ error: 'فهرست معیارهای ارزیابی معتبر نیست.' }, { status: 400 });
+    }
+    const updated = await mutateDatabase((db) => {
+      const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
+      if (!rubric) return null;
+      rubric.criteria = body.criteria!.map((c, idx) => ({
+        id: c.id?.trim() || `${body.discipline}_crit_${idx + 1}`,
+        label: c.label.trim() || `معیار ${idx + 1}`,
+        weight: Math.max(0.5, Math.min(5, Number(c.weight) || 1)),
+      }));
+      // Recompute overall scores for assessments in this discipline
+      for (const a of db.skillAssessments) {
+        if (a.discipline === body.discipline) {
+          a.overallScore = computeOverallSkillScore(rubric, a.scores);
+        }
+      }
+      return rubric;
+    });
+    if (!updated) return NextResponse.json({ error: 'رشته تخصصی یافت نشد.' }, { status: 404 });
+    return NextResponse.json({ rubric: updated });
+  }
+
+  if (body.action === 'save_skill_assessment') {
+    if (!body.userId || !body.discipline || !body.scores) {
+      return NextResponse.json({ error: 'اطلاعات ارزیابی مهارت ناقص است.' }, { status: 400 });
+    }
+    const assessment = await mutateDatabase((db) => {
+      const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
+      if (!rubric) return null;
+      const clamped: Record<string, number> = {};
+      for (const c of rubric.criteria) {
+        clamped[c.id] = Math.min(100, Math.max(0, Math.round(Number(body.scores![c.id] ?? 0))));
+      }
+      const overall = computeOverallSkillScore(rubric, clamped);
+      let existing = db.skillAssessments.find(
+        (a) => a.userId === body.userId && a.discipline === body.discipline
+      );
+      if (existing) {
+        existing.scores = clamped;
+        existing.overallScore = overall;
+        existing.notes = body.notes?.trim() ?? existing.notes;
+        existing.updatedBy = access.user.id;
+        existing.updatedAt = now;
+      } else {
+        existing = {
+          id: `sk_${Date.now()}`,
+          userId: body.userId!,
+          discipline: body.discipline!,
+          scores: clamped,
+          overallScore: overall,
+          notes: body.notes?.trim() || '',
+          updatedBy: access.user.id,
+          updatedAt: now,
+        };
+        db.skillAssessments.push(existing);
+      }
+      const targetUser = db.users.find((u) => u.id === body.userId);
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_sk`,
+        projectId,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'skill_revised',
+        title: 'ثبت ارزیابی مهارت عضو تیم',
+        referenceLabel: `${targetUser?.fullName || body.userId} (${rubric.title})`,
+        afterValue: `امتیاز کل ${overall} از ۱۰۰`,
+        createdAt: now,
+      });
+      return existing;
+    });
+    if (!assessment) return NextResponse.json({ error: 'رشته تخصصی یافت نشد.' }, { status: 404 });
+    return NextResponse.json({ assessment });
+  }
+
+  if (body.action === 'create_score_revision') {
+    if (!body.userId || !body.discipline || !body.criterionId || body.proposedScore === undefined) {
+      return NextResponse.json({ error: 'اطلاعات پیشنهاد اصلاح امتیاز ناقص است.' }, { status: 400 });
+    }
+    const created = await mutateDatabase((db) => {
+      const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
+      const assessment = db.skillAssessments.find(
+        (a) => a.userId === body.userId && a.discipline === body.discipline
+      );
+      const criterion = rubric?.criteria.find((c) => c.id === body.criterionId);
+      const prev = assessment?.scores[body.criterionId!] ?? body.previousScore ?? 75;
+      const proposed = Math.min(100, Math.max(0, Math.round(Number(body.proposedScore))));
+      const rec: ScoreRevisionRecord = {
+        id: `srev_${Date.now()}`,
+        userId: body.userId!,
+        projectId,
+        discipline: body.discipline!,
+        criterionId: body.criterionId!,
+        criterionLabel: body.criterionLabel || criterion?.label || body.criterionId!,
+        originalScore: prev,
+        proposedScore: proposed,
+        finalScore: null,
+        status: 'pending_review',
+        reason: body.reason?.trim() || 'پیشنهاد اصلاح بر اساس شواهد عملکرد در پروژه',
+        proposedBy: body.proposedBy || 'manager',
+        supportingRecordIds: body.supportingTaskIds ?? [],
+        supportingSummary: body.reason?.trim() || 'بر اساس سوابق کارهای انجام‌شده در پروژه',
+        createdAt: now,
+      };
+      db.scoreRevisions.unshift(rec);
+      return rec;
+    });
+    return NextResponse.json({ revision: created }, { status: 201 });
+  }
+
+  if (body.action === 'review_score_revision') {
+    if (!body.revisionId || !body.decision) {
+      return NextResponse.json({ error: 'شناسه رکورد و تصمیم بررسی الزامی است.' }, { status: 400 });
+    }
+    const reviewed = await mutateDatabase((db) => {
+      const rec = db.scoreRevisions.find((r) => r.id === body.revisionId);
+      if (!rec) return null;
+      const isApproved = body.decision === 'approved' || body.decision === 'edited';
+      const finalScore = !isApproved
+        ? rec.originalScore
+        : Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                body.finalScore !== undefined ? Number(body.finalScore) : rec.proposedScore
+              )
+            )
+          );
+      rec.status = isApproved ? 'approved' : 'rejected';
+      rec.finalScore = isApproved ? finalScore : null;
+      rec.reviewerId = access.user.id;
+      if (body.reason?.trim()) rec.reason = body.reason.trim();
+      rec.reviewedAt = now;
+
+      if (isApproved) {
+        const rubric = db.rubrics.find((r) => r.discipline === rec.discipline);
+        const assessment = db.skillAssessments.find(
+          (a) => a.userId === rec.userId && a.discipline === rec.discipline
+        );
+        if (assessment && rubric) {
+          assessment.scores[rec.criterionId] = finalScore;
+          assessment.overallScore = computeOverallSkillScore(rubric, assessment.scores);
+          assessment.updatedBy = access.user.id;
+          assessment.updatedAt = now;
+        }
+      }
+
+      const targetUser = db.users.find((u) => u.id === rec.userId);
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_srev`,
+        projectId,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'skill_revised',
+        title: 'تأیید/اصلاح سابقه امتیاز ارزیابی',
+        referenceLabel: `${targetUser?.fullName || rec.userId} — ${rec.criterionLabel}`,
+        beforeValue: `${rec.originalScore} (پیشنهادی ${rec.proposedScore})`,
+        afterValue: !isApproved ? 'ردشده' : `نهایی ${finalScore}`,
+        createdAt: now,
+      });
+
+      return rec;
+    });
+    if (!reviewed) return NextResponse.json({ error: 'رکورد اصلاح امتیاز یافت نشد.' }, { status: 404 });
+    return NextResponse.json({ revision: reviewed });
+  }
+
+  return NextResponse.json({ error: 'عملیات تیم نامعتبر است.' }, { status: 400 });
+}

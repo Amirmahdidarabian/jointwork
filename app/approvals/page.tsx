@@ -1,0 +1,721 @@
+'use client';
+
+import React, { Suspense, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import {
+  CheckCircle2,
+  XCircle,
+  RotateCcw,
+  RefreshCw,
+  AlertTriangle,
+  ExternalLink,
+} from 'lucide-react';
+import { useJointwork } from '@/components/JointworkProvider';
+import {
+  DecisionStatusLabel,
+  EmptyState,
+  ErrorBanner,
+  GanttTimelineView,
+  PageHeader,
+  ReportStatusLabel,
+} from '@/components/ui/JointworkPrimitives';
+import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
+
+function ApprovalsInboxContent() {
+  const searchParams = useSearchParams();
+  const initialDecisionId = searchParams.get('decisionId') || '';
+  const initialReportId = searchParams.get('reportId') || '';
+
+  const { state, getUser, getProject, can, apiFetch, refresh, showToast } = useJointwork();
+
+  const [tab, setTab] = useState<'decisions' | 'reports'>(
+    initialReportId && !initialDecisionId ? 'reports' : 'decisions'
+  );
+  const [selectedDecisionId, setSelectedDecisionId] = useState(initialDecisionId);
+  const [selectedReportId, setSelectedReportId] = useState(initialReportId);
+
+  const [assigneeOverrides, setAssigneeOverrides] = useState<Record<string, string>>({});
+  const [reasonText, setReasonText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const decisions = state?.decisions ?? [];
+  const reports = state?.reports ?? [];
+
+  const activeDecision =
+    decisions.find((d) => d.id === selectedDecisionId) ??
+    decisions.find((d) => d.status === 'pending_review') ??
+    decisions[0];
+
+  const activeReport =
+    reports.find((r) => r.id === selectedReportId) ??
+    reports.find((r) => r.status === 'pending_review') ??
+    reports[0];
+
+  const assigneeOverride = activeDecision
+    ? (assigneeOverrides[activeDecision.id] ?? activeDecision.proposedAssigneeId ?? '')
+    : '';
+
+  if (!state) return null;
+
+  const usersMap = new Map(state.users.map((u) => [u.id, u.fullName]));
+
+  const refreshDecisionPreview = async (decisionId: string, projectId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiFetch('/api/decisions', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: decisionId, projectId, action: 'preview' }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'خطا در به‌روزرسانی پیش‌نمایش گانت');
+      await refresh();
+      showToast('پیش‌نمایش قطعی گانت با نسخه فعلی برنامه به‌روزرسانی شد.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecisionReview = async (action: 'approved' | 'rejected' | 'needs_revision') => {
+    if (!activeDecision) return;
+    setError(null);
+    if ((action === 'rejected' || action === 'needs_revision') && reasonText.trim().length < 3) {
+      setError('ثبت دلیل برای رد کردن یا درخواست اصلاح الزامی است.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiFetch('/api/decisions', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: activeDecision.id,
+          projectId: activeDecision.projectId,
+          action,
+          reason: reasonText.trim() || undefined,
+          assigneeId: assigneeOverride || activeDecision.proposedAssigneeId,
+          expectedScheduleVersion: activeDecision.lastPreview?.baseScheduleVersion,
+          idempotencyKey: `approve:${activeDecision.id}:v${activeDecision.lastPreview?.baseScheduleVersion ?? 0}`,
+        }),
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        code?: string;
+        idempotentReplay?: boolean;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || 'خطا در ثبت تصمیم');
+      }
+      setReasonText('');
+      await refresh();
+      if (action === 'approved') {
+        showToast(
+          json.idempotentReplay
+            ? 'این تغییر پیش‌تر تأیید و اعمال شده بود (بدون ثبت تکراری).'
+            : 'تغییر تأیید شد، کار و تاریخ‌های جدید در گانت اعمال گردید و اعلان ارسال شد.'
+        );
+      } else {
+        showToast(action === 'rejected' ? 'درخواست تغییر با دلیل ثبت‌شده رد شد.' : 'درخواست اصلاح ثبت و به ثبت‌کننده اعلام شد.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReportReview = async (action: 'approved' | 'rejected' | 'needs_revision') => {
+    if (!activeReport) return;
+    setError(null);
+    if ((action === 'rejected' || action === 'needs_revision') && reasonText.trim().length < 3) {
+      setError('ثبت دلیل برای رد کردن یا درخواست اصلاح گزارش الزامی است.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiFetch('/api/reports', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: activeReport.id,
+          projectId: activeReport.projectId,
+          action: 'review',
+          reviewAction: action,
+          reason: reasonText.trim() || undefined,
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'خطا در بررسی گزارش');
+      setReasonText('');
+      await refresh();
+      showToast(
+        action === 'approved'
+          ? 'گزارش تأیید شد.'
+          : action === 'rejected'
+            ? 'گزارش رد شد.'
+            : 'گزارش با دلیل مشخص‌شده جهت اصلاح بازگشت داده شد.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeDecisionProject = activeDecision ? getProject(activeDecision.projectId) : undefined;
+  const activeDecisionTasks = activeDecision
+    ? state.tasks.filter((t) => t.projectId === activeDecision.projectId)
+    : [];
+  const activeDecisionPhases = activeDecision
+    ? state.phases.filter((ph) => ph.projectId === activeDecision.projectId)
+    : [];
+  const activeLinkedEstimate = activeDecision
+    ? state.costEstimates.find(
+        (est) => est.id === activeDecision.linkedEstimateId || est.decisionId === activeDecision.id
+      )
+    : undefined;
+  const isStalePreview =
+    activeDecision &&
+    activeDecisionProject &&
+    activeDecision.lastPreview &&
+    activeDecision.lastPreview.baseScheduleVersion !== activeDecisionProject.scheduleVersion;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="کارتابل بررسی و تأیید"
+        subtitle="بررسی گزارش‌ها و درخواست‌های تغییر، مشاهده پیش‌نمایش قطعی اثر روی گانت، تأیید یکتا، رد یا درخواست اصلاح با دلیل"
+      />
+
+      {/* Tabs */}
+      <div className="inline-flex p-1 bg-slate-200/70 rounded-xl gap-1">
+        <button
+          type="button"
+          onClick={() => setTab('decisions')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+            tab === 'decisions' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          درخواست‌های تغییر و تصمیم‌ها ({toPersianDigits(decisions.filter((d) => d.status === 'pending_review').length)} در انتظار)
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('reports')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+            tab === 'reports' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          گزارش‌های ارسالی و بازنگری‌شده ({toPersianDigits(reports.filter((r) => r.status === 'pending_review').length)} در انتظار)
+        </button>
+      </div>
+
+      {error && <ErrorBanner message={error} />}
+
+      {tab === 'decisions' ? (
+        decisions.length === 0 ? (
+          <EmptyState
+            title="درخواست تغییری برای بررسی وجود ندارد"
+            description="درخواست‌های تغییر ثبت‌شده از جلسات یا گزارش‌ها در این کارتابل نمایش داده می‌شوند."
+          />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Queue List */}
+            <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 h-fit">
+              {decisions.map((d) => {
+                const selected = activeDecision?.id === d.id;
+                const proj = getProject(d.projectId);
+                const hasBimEst = state.costEstimates.some(
+                  (e) => e.id === d.linkedEstimateId || e.decisionId === d.id
+                );
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDecisionId(d.id);
+                      setError(null);
+                    }}
+                    className={`w-full p-4 text-right transition-colors ${
+                      selected ? 'bg-[#E6F6F3]/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-[#0E7C7B]">{d.code}</span>
+                        {hasBimEst && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#E6F6F3] text-[#0D7A72] text-[10px] font-semibold">
+                            برآورد BIM
+                          </span>
+                        )}
+                      </div>
+                      <DecisionStatusLabel status={d.status} />
+                    </div>
+                    <div className="text-sm font-bold text-[#0F2537] mt-1">{d.title}</div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      {proj?.title} · اثر: {d.proposedEffectLabel}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Change Request Detail & Gantt Impact */}
+            {activeDecision && activeDecisionProject && (
+              <div className="lg:col-span-8 space-y-5">
+                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-[#0E7C7B]">
+                        {activeDecision.code} · {activeDecisionProject.title}
+                      </div>
+                      <h2 className="text-lg font-bold text-[#0F2537] mt-1">
+                        {activeDecision.title}
+                      </h2>
+                      <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+                        {activeDecision.reason}
+                      </p>
+                    </div>
+                    <DecisionStatusLabel status={activeDecision.status} />
+                  </div>
+
+                  {/* Source traceability links */}
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 pt-2 border-t border-slate-100">
+                    <span>ثبت‌کننده: {getUser(activeDecision.createdBy)?.fullName || '—'}</span>
+                    {activeDecision.reportId && (
+                      <Link
+                        href={`/reports/${activeDecision.reportId}`}
+                        className="inline-flex items-center gap-1 text-[#0E7C7B] font-semibold hover:underline"
+                      >
+                        <span>مشاهده گزارش منبع</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </Link>
+                    )}
+                    {activeDecision.sourceMeetingId && (
+                      <Link
+                        href={`/projects/${activeDecision.projectId}/meetings/${activeDecision.sourceMeetingId}`}
+                        className="inline-flex items-center gap-1 text-[#0E7C7B] font-semibold hover:underline"
+                      >
+                        <span>مشاهده صورت‌جلسه منبع</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </Link>
+                    )}
+                  </div>
+
+                  {/* Deterministic Schedule Impact Summary */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#0F2537]">
+                        پیش‌نمایش قطعی اثر روی برنامه زمان‌بندی (گانت)
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => void refreshDecisionPreview(activeDecision.id, activeDecision.projectId)}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-[#0E7C7B]"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>به‌روزرسانی پیش‌نمایش</span>
+                      </button>
+                    </div>
+
+                    {isStalePreview && activeDecision.status === 'pending_review' && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>
+                          برنامه زمان‌بندی پروژه پس از آخرین پیش‌نمایش تغییر کرده است. قبل از تأیید، روی «به‌روزرسانی پیش‌نمایش» کلیک کنید.
+                        </span>
+                      </div>
+                    )}
+
+                    {activeDecision.lastPreview ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                          <div className="bg-white p-3 rounded-lg border border-slate-200">
+                            <div className="text-slate-500">پایان فعلی پروژه</div>
+                            <div className="font-bold text-[#0F2537] mt-0.5 tabular-nums">
+                              {formatJalaliShort(activeDecision.lastPreview.projectEndBefore)}
+                            </div>
+                          </div>
+                          <div className="bg-white p-3 rounded-lg border border-slate-200">
+                            <div className="text-slate-500">پایان پس از اعمال تغییر</div>
+                            <div className="font-bold text-amber-800 mt-0.5 tabular-nums">
+                              {formatJalaliShort(activeDecision.lastPreview.projectEndAfter)}
+                            </div>
+                          </div>
+                          <div className="bg-white p-3 rounded-lg border border-slate-200">
+                            <div className="text-slate-500">تغییر کل پروژه / فعالیت‌های متأثر</div>
+                            <div className="font-bold text-[#0E7C7B] mt-0.5 tabular-nums">
+                              {activeDecision.lastPreview.projectEndDeltaDays >= 0 ? '+' : ''}
+                              {toPersianDigits(activeDecision.lastPreview.projectEndDeltaDays)} روز کاری ·{' '}
+                              {toPersianDigits(activeDecision.lastPreview.affectedTasks.length)} کار
+                            </div>
+                          </div>
+                        </div>
+
+                        {activeDecision.lastPreview.affectedTasks.length > 0 && (
+                          <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                            <table className="w-full text-right text-xs">
+                              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                                <tr>
+                                  <th className="py-2 px-3">فعالیت</th>
+                                  <th className="py-2 px-3">نقش</th>
+                                  <th className="py-2 px-3">قبل</th>
+                                  <th className="py-2 px-3">بعد</th>
+                                  <th className="py-2 px-3">اختلاف</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {activeDecision.lastPreview.affectedTasks.map((diff) => (
+                                  <tr key={diff.taskId}>
+                                    <td className="py-2 px-3 font-semibold text-[#0F2537]">
+                                      {diff.title}
+                                    </td>
+                                    <td className="py-2 px-3 text-slate-500">
+                                      {diff.isNew ? 'کار جدید' : diff.isSuccessor ? 'وابسته بعدی' : 'کار اصلی'}
+                                    </td>
+                                    <td className="py-2 px-3 tabular-nums text-slate-500">
+                                      {formatJalaliShort(diff.beforeStart)} تا {formatJalaliShort(diff.beforeEnd)}
+                                    </td>
+                                    <td className="py-2 px-3 tabular-nums font-semibold text-[#0E7C7B]">
+                                      {formatJalaliShort(diff.afterStart)} تا {formatJalaliShort(diff.afterEnd)}
+                                    </td>
+                                    <td className="py-2 px-3 tabular-nums font-bold text-amber-700">
+                                      {diff.deltaDays >= 0 ? `+${toPersianDigits(diff.deltaDays)}` : toPersianDigits(diff.deltaDays)} روز
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Linked BIM Change Cost Estimate Card */}
+                  {activeLinkedEstimate && (
+                    <div className="bg-[#F0FAF8] border border-[#99DDD6] rounded-xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-[#0B5D56]">
+                            برآورد هزینه تغییر مرتبط (متره BIM و فهرست‌بها)
+                          </h3>
+                          <p className="text-xs text-slate-600 mt-0.5">{activeLinkedEstimate.title}</p>
+                        </div>
+                        <Link
+                          href={`/projects/${activeDecision.projectId}/bim`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-[#0E7C7B]/30 text-xs font-semibold text-[#0D7A72] hover:bg-[#E6F6F3]"
+                        >
+                          <span>باز کردن در نمایشگر BIM</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div className="bg-white rounded-lg border border-slate-200 p-3">
+                          <div className="text-slate-500">مرحله اجرای مبنای برآورد</div>
+                          <div className="font-bold text-[#0F2537] mt-0.5">
+                            {activeLinkedEstimate.constructionStage === 'unstarted'
+                              ? 'پیش از اجرا'
+                              : activeLinkedEstimate.constructionStage === 'in_progress'
+                                ? 'در حال اجرا'
+                                : 'اجرا شده (تخریب + بازسازی)'}
+                          </div>
+                        </div>
+                        <div className="bg-white rounded-lg border border-slate-200 p-3">
+                          <div className="text-slate-500">خالص برآورد هزینه تغییر</div>
+                          <div className="font-bold text-rose-700 mt-0.5 tabular-nums">
+                            {toPersianDigits(
+                              Math.round(activeLinkedEstimate.netCostRial / 10).toLocaleString('en-US')
+                            )}{' '}
+                            تومان
+                          </div>
+                        </div>
+                        <div className="bg-white rounded-lg border border-slate-200 p-3">
+                          <div className="text-slate-500">تعداد اقلام فهرست‌بها</div>
+                          <div className="font-bold text-[#0E7C7B] mt-0.5 tabular-nums">
+                            {toPersianDigits(activeLinkedEstimate.lines.length)} ردیف محاسبه‌شده (نسخه{' '}
+                            {toPersianDigits(activeLinkedEstimate.version)})
+                          </div>
+                        </div>
+                      </div>
+                      {activeLinkedEstimate.lines.length > 0 && (
+                        <div className="bg-white/90 rounded-lg border border-slate-200/80 p-2.5 space-y-1 text-[11px]">
+                          {activeLinkedEstimate.lines.slice(0, 4).map((line) => (
+                            <div
+                              key={line.id}
+                              className="flex items-center justify-between gap-2 text-slate-700"
+                            >
+                              <span className="truncate">
+                                {line.operation} ({line.rateCode}) — {toPersianDigits(line.quantity)}{' '}
+                                {line.unit}
+                              </span>
+                              <span className="font-semibold tabular-nums shrink-0">
+                                {toPersianDigits(
+                                  Math.round(line.amountRial / 10).toLocaleString('en-US')
+                                )}{' '}
+                                تومان
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <p className="text-[11px] text-slate-600">
+                        مبنای نرخ‌گذاری:{' '}
+                        <strong className="text-[#0F2537]">
+                          {activeLinkedEstimate.isSamplePricing
+                            ? 'داده نمونه (نرخ‌های آموزشی — نیازمند تأیید فهرست‌بهای رسمی)'
+                            : 'فهرست‌بهای رسمی پروژه'}
+                        </strong>
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Manager Decision Controls */}
+                  {activeDecision.status === 'pending_review' &&
+                    can(activeDecision.projectId, 'approve_changes') && (
+                      <div className="pt-3 border-t border-slate-100 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="appr-assignee"
+                              className="block text-xs font-semibold text-slate-700 mb-1"
+                            >
+                              مسئول نهایی اجرای کار پس از تأیید
+                            </label>
+                            <select
+                              id="appr-assignee"
+                              value={assigneeOverride}
+                              onChange={(e) =>
+                                setAssigneeOverrides((prev) => ({
+                                  ...prev,
+                                  [activeDecision.id]: e.target.value,
+                                }))
+                              }
+                              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                            >
+                              {state.users.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.fullName} — {u.jobTitle}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="appr-reason"
+                              className="block text-xs font-semibold text-slate-700 mb-1"
+                            >
+                              دلیل رد یا درخواست اصلاح (در صورت عدم تأیید الزامی است)
+                            </label>
+                            <input
+                              id="appr-reason"
+                              type="text"
+                              value={reasonText}
+                              onChange={(e) => setReasonText(e.target.value)}
+                              placeholder="توضیح یا دلیل برای ثبت در تاریخچه..."
+                              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDecisionReview('approved')}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0A6261] disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>تأیید و اعمال در گانت</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDecisionReview('needs_revision')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>درخواست اصلاح</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDecisionReview('rejected')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-xs font-semibold hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>رد تغییر</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                  {activeDecision.status === 'pending_review' &&
+                    !can(activeDecision.projectId, 'approve_changes') && (
+                      <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                        نقش فعلی شما در پروژه «{activeDecisionProject.title}» مجوز تأیید تغییرات ندارد. برای تأیید، با حساب مدیر پروژه وارد شوید.
+                      </div>
+                    )}
+                </div>
+
+                {/* Live Visual Gantt Preview right inside Approvals */}
+                <GanttTimelineView
+                  tasks={activeDecisionTasks}
+                  phases={activeDecisionPhases}
+                  users={state.users}
+                  usersMap={usersMap}
+                  conflicts={state.scheduleConflictsByProject[activeDecision.projectId] ?? []}
+                  preview={
+                    activeDecision.status === 'pending_review' ? activeDecision.lastPreview : null
+                  }
+                  compact
+                />
+              </div>
+            )}
+          </div>
+        )
+      ) : (
+        /* Reports Review Tab */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 h-fit">
+            {reports.map((rep) => {
+              const selected = activeReport?.id === rep.id;
+              return (
+                <button
+                  key={rep.id}
+                  type="button"
+                  onClick={() => setSelectedReportId(rep.id)}
+                  className={`w-full p-4 text-right transition-colors ${
+                    selected ? 'bg-[#E6F6F3]/70' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-slate-500">
+                      نسخه {toPersianDigits(rep.version)} · {rep.reportType}
+                    </span>
+                    <ReportStatusLabel status={rep.status} />
+                  </div>
+                  <div className="text-sm font-bold text-[#0F2537] mt-1">{rep.title}</div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    {getProject(rep.projectId)?.title} · {getUser(rep.authorId)?.fullName}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeReport && (
+            <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-xs text-slate-500">
+                    {getProject(activeReport.projectId)?.title} · نسخه{' '}
+                    {toPersianDigits(activeReport.version)}
+                  </div>
+                  <h2 className="text-lg font-bold text-[#0F2537] mt-1">{activeReport.title}</h2>
+                </div>
+                <ReportStatusLabel status={activeReport.status} />
+              </div>
+
+              <p className="text-sm text-slate-700 leading-relaxed bg-slate-50 p-4 rounded-xl border border-slate-100">
+                {activeReport.summary}
+              </p>
+
+              {/* Linked change items under this report */}
+              {state.decisions.filter((d) => d.reportId === activeReport.id).length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-slate-600">
+                    تصمیم‌ها و درخواست‌های تغییر متصل به این گزارش:
+                  </div>
+                  {state.decisions
+                    .filter((d) => d.reportId === activeReport.id)
+                    .map((d) => (
+                      <div
+                        key={d.id}
+                        className="p-3 rounded-lg border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div>
+                          <span className="font-bold text-[#0E7C7B]">{d.code}: </span>
+                          <span className="font-semibold text-[#0F2537]">{d.title}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDecisionId(d.id);
+                            setTab('decisions');
+                          }}
+                          className="text-[#0E7C7B] font-semibold hover:underline whitespace-nowrap"
+                        >
+                          بررسی اثر گانت و تأیید جداگانه
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {can(activeReport.projectId, 'approve_changes') && (
+                <div className="pt-4 border-t border-slate-100 space-y-3">
+                  <div>
+                    <label htmlFor="rep-rev-reason" className="block text-xs font-semibold text-slate-700 mb-1">
+                      دلیل رد یا درخواست اصلاح گزارش (برای رد یا اصلاح الزامی است)
+                    </label>
+                    <input
+                      id="rep-rev-reason"
+                      type="text"
+                      value={reasonText}
+                      onChange={(e) => setReasonText(e.target.value)}
+                      placeholder="مثلاً: لطفاً جزئیات مقطع سقف راهرو را به گزارش اضافه کنید..."
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleReportReview('approved')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs font-semibold hover:bg-[#0A6261]"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>تأیید گزارش</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleReportReview('needs_revision')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>درخواست اصلاح</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleReportReview('rejected')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-xs font-semibold hover:bg-rose-100"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>رد گزارش</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ApprovalsInboxPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-slate-500">در حال بارگذاری...</div>}>
+      <ApprovalsInboxContent />
+    </Suspense>
+  );
+}

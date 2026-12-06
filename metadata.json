@@ -1,0 +1,6 @@
+{
+  "name": "Jointwork — پلتفرم مدیریت پروژه ساختمانی",
+  "description": "پلتفرم فارسی و راست‌به‌چپ مدیریت پروژه‌های ساختمانی با اتصال جلسات، گزارش‌ها، تصمیم‌ها، درخواست‌های تغییر، کارتابل و نمودار گانت قطعی.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

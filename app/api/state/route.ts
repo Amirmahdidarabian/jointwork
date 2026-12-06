@@ -1,0 +1,118 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { requireAuth } from '@/lib/auth';
+import {
+  getAccessibleProjects,
+  getEligibleReportRecipients,
+  getUserProjectRole,
+  hasProjectPermission,
+} from '@/lib/rbac';
+import { evaluateLockedDateConflicts } from '@/lib/scheduler';
+import { computeEmployeePerformance } from '@/lib/recommendations';
+import type { ProjectRole, ScheduleConflict } from '@/lib/types';
+
+export async function GET(req: NextRequest) {
+  const auth = requireAuth(req);
+  if ('errorStatus' in auth) {
+    return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
+  }
+
+  const { user, db } = auth;
+  const accessibleProjects = getAccessibleProjects(db, user.id);
+  const projectIds = new Set(accessibleProjects.map((p) => p.id));
+
+  const myRoles: Record<string, ProjectRole> = {};
+  const eligibleRecipientsByProject: Record<
+    string,
+    Array<{ userId: string; fullName: string; roleLabel: string; jobTitle: string }>
+  > = {};
+
+  const scheduleConflictsByProject: Record<string, ScheduleConflict[]> = {};
+  const activityLogProjectIds = new Set<string>();
+
+  for (const p of accessibleProjects) {
+    const role = getUserProjectRole(db, user.id, p.id);
+    if (role) myRoles[p.id] = role;
+    eligibleRecipientsByProject[p.id] = getEligibleReportRecipients(db, p.id, user.id);
+    const pTasks = db.tasks.filter((t) => t.projectId === p.id);
+    scheduleConflictsByProject[p.id] = evaluateLockedDateConflicts(pTasks);
+    if (hasProjectPermission(db, user.id, p.id, 'view_activity_logs')) {
+      activityLogProjectIds.add(p.id);
+    }
+  }
+
+  const memberships = db.memberships.filter((m) => projectIds.has(m.projectId));
+  const memberUserIds = new Set<string>([user.id, ...memberships.map((m) => m.userId)]);
+  const users = db.users.filter((u) => memberUserIds.has(u.id));
+
+  const employeePerformanceByUser: Record<string, ReturnType<typeof computeEmployeePerformance>> = {};
+  for (const u of users) {
+    employeePerformanceByUser[u.id] = computeEmployeePerformance(db, u.id, projectIds);
+  }
+
+  const canViewAnyActivity = activityLogProjectIds.size > 0;
+  const activityEvents = db.activityEvents.filter((ev) => {
+    if (ev.userId === user.id) return true;
+    if (!canViewAnyActivity) return false;
+    if (!ev.projectId) return true;
+    return activityLogProjectIds.has(ev.projectId);
+  });
+
+  const integrations = {
+    geminiConfigured: Boolean(
+      process.env.GEMINI_API_KEY &&
+        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY' &&
+        process.env.GEMINI_API_KEY.trim().length >= 10
+    ),
+    ifcWorkerConfigured: Boolean(process.env.IFC_WORKER_URL && process.env.IFC_WORKER_URL.trim().length > 5),
+    taxProviderConfigured: Boolean(
+      process.env.TAX_VERIFICATION_API_URL && process.env.TAX_VERIFICATION_API_URL.trim().length > 5
+    ),
+  };
+
+  return NextResponse.json({
+    currentUser: user,
+    myRoles,
+    users,
+    projects: accessibleProjects,
+    teams: db.teams.filter((t) => projectIds.has(t.projectId)),
+    memberships,
+    rolePermissions: db.rolePermissions.filter((rp) => projectIds.has(rp.projectId)),
+    rubrics: db.rubrics,
+    skillAssessments: db.skillAssessments.filter((s) => memberUserIds.has(s.userId)),
+    scoreRevisions: db.scoreRevisions.filter((sr) => memberUserIds.has(sr.userId)),
+    phases: db.phases.filter((ph) => projectIds.has(ph.projectId)),
+    tasks: db.tasks.filter((t) => projectIds.has(t.projectId)),
+    meetings: db.meetings.filter((m) => projectIds.has(m.projectId)),
+    chatChannels: db.chatChannels.filter(
+      (c) => projectIds.has(c.projectId) && c.participantIds.includes(user.id)
+    ),
+    chatMessages: db.chatMessages.filter((m) => {
+      if (!projectIds.has(m.projectId)) return false;
+      const ch = db.chatChannels.find((c) => c.id === m.channelId);
+      return Boolean(ch && ch.participantIds.includes(user.id));
+    }),
+    reports: db.reports.filter((r) => projectIds.has(r.projectId)),
+    decisions: db.decisions.filter((d) => projectIds.has(d.projectId)),
+    folders: db.folders.filter((f) => projectIds.has(f.projectId)),
+    files: db.files.filter((f) => projectIds.has(f.projectId)),
+    notifications: db.notifications.filter(
+      (n) => n.userId === user.id && projectIds.has(n.projectId)
+    ),
+    auditEvents: db.auditEvents.filter((a) => projectIds.has(a.projectId)),
+    // New modules scoped strictly to viewer's accessible projects
+    purchases: db.purchases.filter((p) => projectIds.has(p.projectId)),
+    purchaseInvoices: db.purchaseInvoices.filter((inv) => projectIds.has(inv.projectId)),
+    materialUsages: db.materialUsages.filter((u) => projectIds.has(u.projectId)),
+    procurementDiscrepancies: db.procurementDiscrepancies.filter((d) => projectIds.has(d.projectId)),
+    bimVersions: db.bimVersions.filter((b) => projectIds.has(b.projectId)),
+    rateCatalogs: db.rateCatalogs.filter((c) => projectIds.has(c.projectId)),
+    bimMappings: db.bimMappings.filter((m) => projectIds.has(m.projectId)),
+    costEstimates: db.costEstimates.filter((e) => projectIds.has(e.projectId)),
+    delayInvestigations: db.delayInvestigations.filter((d) => projectIds.has(d.projectId)),
+    activityEvents,
+    scheduleConflictsByProject,
+    employeePerformanceByUser,
+    eligibleRecipientsByProject,
+    integrations,
+  });
+}
