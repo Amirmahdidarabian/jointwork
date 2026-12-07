@@ -8,6 +8,11 @@ import {
 } from '@/lib/rbac';
 import { evaluateLockedDateConflicts } from '@/lib/scheduler';
 import { computeEmployeePerformance } from '@/lib/recommendations';
+import {
+  DEFAULT_APPEARANCE,
+  getDefaultAiSettings,
+  sanitizeAppearancePreferences,
+} from '@/lib/ollama';
 import type { ProjectRole, ScheduleConflict } from '@/lib/types';
 
 export async function GET(req: NextRequest) {
@@ -57,6 +62,12 @@ export async function GET(req: NextRequest) {
     return activityLogProjectIds.has(ev.projectId);
   });
 
+  const aiSettings = db.aiSettings || getDefaultAiSettings();
+  const myPreferences = sanitizeAppearancePreferences(
+    db.userPreferences?.[user.id],
+    DEFAULT_APPEARANCE
+  );
+
   const integrations = {
     geminiConfigured: Boolean(
       process.env.GEMINI_API_KEY &&
@@ -67,11 +78,14 @@ export async function GET(req: NextRequest) {
     taxProviderConfigured: Boolean(
       process.env.TAX_VERIFICATION_API_URL && process.env.TAX_VERIFICATION_API_URL.trim().length > 5
     ),
+    ollamaBaseUrl: aiSettings.ollamaBaseUrl,
   };
 
   return NextResponse.json({
     currentUser: user,
     myRoles,
+    myPreferences,
+    aiSettings,
     users,
     projects: accessibleProjects,
     teams: db.teams.filter((t) => projectIds.has(t.projectId)),

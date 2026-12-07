@@ -13,9 +13,15 @@ import {
   Edit3,
   Plus,
   Archive,
+  Compass,
+  Scissors,
+  Building2,
+  FileText,
+  Info,
 } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { BimThreeViewer } from '@/components/BimThreeViewer';
+import { BimArchitecturalViews } from '@/components/BimArchitecturalViews';
 import {
   EmptyState,
   ErrorBanner,
@@ -24,9 +30,15 @@ import {
   ProjectSubNav,
 } from '@/components/ui/JointworkPrimitives';
 import { calculateStageAwareCostEstimate, compareBimVersions } from '@/lib/bim';
+import { parseIfcInBrowserWithWebIfc, type LiveIfcMeshPayload } from '@/lib/webIfcClient';
 import { formatMoney } from '@/lib/procurement';
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
-import type { ConstructionStage, DisciplineKey, QuantitySourceType } from '@/lib/types';
+import type {
+  BimElementQuantity,
+  ConstructionStage,
+  DisciplineKey,
+  QuantitySourceType,
+} from '@/lib/types';
 
 const SOURCE_LABELS: Record<QuantitySourceType, { label: string; className: string }> = {
   ifc_model: { label: 'مدل IFC', className: 'bg-[#E6F6F3] text-[#0D7A72]' },
@@ -49,11 +61,21 @@ export default function ProjectBimPage() {
   const { state, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
   const [activeTab, setActiveTab] = useState<'viewer' | 'compare' | 'rates' | 'estimate'>('viewer');
+  const [viewMode, setViewMode] = useState<'3d' | 'plan' | 'section' | 'elevation' | 'sheet'>('3d');
   const [currency, setCurrency] = useState<'IRT' | 'IRR'>('IRT');
   const [selectedVersionId, setSelectedVersionId] = useState<string>('');
   const [selectedGlobalId, setSelectedGlobalId] = useState<string | null>(null);
 
-  // Upload IFC form state
+  // Live editable BIM elements keyed by active version + browser web-ifc meshes
+  const [draftState, setDraftState] = useState<{
+    versionKey: string;
+    elements: BimElementQuantity[];
+    undoStack: BimElementQuantity[][];
+  } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [liveIfcMeshesByVersion, setLiveIfcMeshesByVersion] = useState<Record<string, LiveIfcMeshPayload[]>>({});
+
+  // Upload BIM (IFC / Revit / ArchiCAD) form state
   const ifcInputRef = useRef<HTMLInputElement | null>(null);
   const [ifcFile, setIfcFile] = useState<File | null>(null);
   const [modelName, setModelName] = useState('مدل معماری');
@@ -165,16 +187,121 @@ export default function ProjectBimPage() {
     });
   }, [activeCatalog, comparisonRows, mappings, stage, installedRatio, focusIds]);
 
+  const activeVersionKey = activeVersion ? `${activeVersion.id}:${activeVersion.elements.length}` : '';
+
   if (!state) return null;
   if (!project) return <PermissionDenied message="شما به این پروژه دسترسی ندارید." />;
 
   const canManageBim = can(projectId, 'manage_bim');
   const nextVersionNumber = (versions[0]?.versionNumber ?? 0) + 1;
+  const activeDraft = draftState && draftState.versionKey === activeVersionKey ? draftState : null;
+  const displayedElements = activeDraft ? activeDraft.elements : activeVersion?.elements ?? [];
+  const undoStack = activeDraft ? activeDraft.undoStack : [];
+  const isDirty = Boolean(activeDraft);
+
+  const pushEdit = (nextElements: BimElementQuantity[]) => {
+    setDraftState({
+      versionKey: activeVersionKey,
+      elements: nextElements,
+      undoStack: [...undoStack.slice(-14), displayedElements],
+    });
+  };
+
+  const handleUpdateElement = (
+    globalId: string,
+    updater: (el: BimElementQuantity) => BimElementQuantity
+  ) => {
+    const next = displayedElements.map((el) => (el.globalId === globalId ? updater(el) : el));
+    pushEdit(next);
+  };
+
+  const handleAddElement = (newEl: BimElementQuantity) => {
+    pushEdit([...displayedElements, newEl]);
+    setSelectedGlobalId(newEl.globalId);
+    showToast(`عنصر «${newEl.name}» به مدل اضافه شد. برای ثبت دائمی روی «ذخیره مدل ویرایش‌شده» کلیک کنید.`, 'info');
+  };
+
+  const handleDuplicateElement = (globalId: string) => {
+    const src = displayedElements.find((e) => e.globalId === globalId);
+    if (!src) return;
+    const copy: BimElementQuantity = {
+      ...src,
+      globalId: `DUP_${Date.now().toString(36).toUpperCase()}`,
+      expressId: Math.floor(2000 + Math.random() * 7000),
+      name: `${src.name} (کپی)`,
+      position: [
+        Math.round((src.position[0] + 1) * 100) / 100,
+        src.position[1],
+        Math.round((src.position[2] + 0.5) * 100) / 100,
+      ],
+      dimensions: [...src.dimensions],
+    };
+    pushEdit([...displayedElements, copy]);
+    setSelectedGlobalId(copy.globalId);
+  };
+
+  const handleDeleteElement = (globalId: string) => {
+    if (displayedElements.length <= 1) {
+      setPageError('حداقل یک عنصر باید در مدل BIM باقی بماند.');
+      return;
+    }
+    const next = displayedElements.filter((e) => e.globalId !== globalId);
+    pushEdit(next);
+    setSelectedGlobalId(next[0]?.globalId ?? null);
+  };
+
+  const handleUndoEdit = () => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    const remaining = undoStack.slice(0, -1);
+    if (remaining.length === 0) {
+      setDraftState(null);
+    } else {
+      setDraftState({
+        versionKey: activeVersionKey,
+        elements: previous,
+        undoStack: remaining,
+      });
+    }
+  };
+
+  const handleSaveEditedVersion = async () => {
+    if (!activeVersion || displayedElements.length === 0) return;
+    setSavingEdit(true);
+    setPageError(null);
+    try {
+      const res = await apiFetch('/api/bim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_edited_version',
+          projectId,
+          baseVersionId: activeVersion.id,
+          modelName: activeVersion.modelName,
+          versionNote: `ویرایش در محیط BIM سه‌بعدی (بر مبنای نسخه ${activeVersion.versionNumber})`,
+          elements: displayedElements,
+        }),
+      });
+      const data = (await res.json()) as { bimVersion?: { id: string }; error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در ذخیره نسخه ویرایش‌شده');
+      setDraftState(null);
+      if (data.bimVersion?.id) {
+        setSelectedVersionId(data.bimVersion.id);
+        setRevisedId(data.bimVersion.id);
+      }
+      await refresh();
+      showToast('مدل ویرایش‌شده به عنوان نسخه جدید BIM ذخیره شد و در تمام نماها و مقایسه نسخه‌ها قابل استفاده است.');
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : 'خطا در ذخیره مدل ویرایش‌شده');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleUploadIfc = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ifcFile) {
-      setPageError('ابتدا یک فایل معتبر با پسوند .ifc انتخاب کنید.');
+      setPageError('ابتدا یک فایل معتبر IFC (.ifc)، Revit (.rvt/.rfa) یا ArchiCAD (.pln/.pla/.bimx) انتخاب کنید.');
       return;
     }
     setBusy(true);
@@ -189,20 +316,42 @@ export default function ProjectBimPage() {
       fd.append('versionNote', versionNote);
       fd.append('file', ifcFile);
 
+      let parsedMeshes: LiveIfcMeshPayload[] | null = null;
+      if (ifcFile.name.toLowerCase().endsWith('.ifc')) {
+        try {
+          const webIfcRes = await parseIfcInBrowserWithWebIfc(ifcFile);
+          if (webIfcRes.elements.length > 0) {
+            fd.append('clientElements', JSON.stringify(webIfcRes.elements));
+            fd.append('schemaVersion', webIfcRes.schemaVersion);
+          }
+          if (webIfcRes.meshes.length > 0) {
+            parsedMeshes = webIfcRes.meshes;
+          }
+        } catch {
+          // Transparently fall back to server-side STEP parser
+        }
+      }
+
       const res = await apiFetch('/api/bim', { method: 'POST', body: fd });
-      const data = (await res.json()) as { bimVersion?: { id: string }; error?: string };
-      if (!res.ok) throw new Error(data.error || 'خطا در پردازش فایل IFC');
+      const data = (await res.json()) as { bimVersion?: { id: string; fileName: string }; error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در پردازش فایل BIM');
       setUploadStep(3);
       setIfcFile(null);
       if (data.bimVersion?.id) {
+        if (parsedMeshes) {
+          setLiveIfcMeshesByVersion((prev) => ({
+            ...prev,
+            [data.bimVersion!.id]: parsedMeshes!,
+          }));
+        }
         setSelectedVersionId(data.bimVersion.id);
         setRevisedId(data.bimVersion.id);
       }
       await refresh();
-      showToast('فایل IFC با موفقیت بارگذاری، پردازش و در تاریخچه نسخه‌ها ذخیره شد.');
+      showToast('فایل BIM با موفقیت بارگذاری، پردازش و در نماهای سه‌بعدی، پلان، مقطع، نما و شیت آماده شد.');
     } catch (err) {
       setUploadStep(1);
-      setPageError(err instanceof Error ? err.message : 'خطای بارگذاری فایل IFC');
+      setPageError(err instanceof Error ? err.message : 'خطای بارگذاری فایل BIM');
     } finally {
       setBusy(false);
     }
@@ -395,7 +544,7 @@ export default function ProjectBimPage() {
             {project.status === 'active' ? 'فعال' : 'در حال پیگیری'}
           </span>
         }
-        subtitle="مشاهده سه‌بعدی IFC، مقایسه نسخه‌ها و متره، فهرست‌بها و برآورد هزینه تغییر متناسب با وضعیت اجرا"
+        subtitle="مشاهده و ویرایش سه‌بعدی IFC / Revit / ArchiCAD، پلان، مقطع، نما و شیت نقشه، مقایسه نسخه‌ها و برآورد هزینه تغییر"
         actions={
           <div className="flex items-center gap-2">
             <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
@@ -427,7 +576,7 @@ export default function ProjectBimPage() {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0A6261]"
             >
               <Upload className="w-4 h-4" />
-              <span>بارگذاری IFC</span>
+              <span>بارگذاری مدل (IFC / RVT / ArchiCAD)</span>
             </button>
           </div>
         }
@@ -467,30 +616,109 @@ export default function ProjectBimPage() {
         </div>
       )}
 
-      {/* TAB 1: مدل و بارگذاری IFC */}
+      {/* TAB 1: مدل و بارگذاری IFC / Revit / ArchiCAD */}
       {activeTab === 'viewer' && (
         <div className="space-y-5">
           {activeVersion ? (
-            <BimThreeViewer
-              version={activeVersion}
-              baselineVersion={effectiveBaseline && effectiveBaseline.id !== activeVersion.id ? effectiveBaseline : undefined}
-              selectedGlobalId={selectedGlobalId}
-              onSelectElement={(el) => setSelectedGlobalId(el.globalId)}
-            />
+            <div className="space-y-3">
+              {/* Architectural View Switcher: 3D | Plan | Section | Elevation | Sheet */}
+              <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: '3d', label: 'نمای سه‌بعدی (3D View)', icon: Cuboid },
+                      { id: 'plan', label: 'پلان معماری (Plan)', icon: Compass },
+                      { id: 'section', label: 'مقطع (Section)', icon: Scissors },
+                      { id: 'elevation', label: 'نما (Elevation)', icon: Building2 },
+                      { id: 'sheet', label: 'شیت نقشه (Sheet View)', icon: FileText },
+                    ] as const
+                  ).map((vw) => {
+                    const Icon = vw.icon;
+                    const active = viewMode === vw.id;
+                    return (
+                      <button
+                        key={vw.id}
+                        type="button"
+                        onClick={() => setViewMode(vw.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                          active
+                            ? 'bg-[#0E7C7B] text-white shadow-sm'
+                            : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{vw.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="text-[11px] text-slate-500 px-2 flex items-center gap-2">
+                  <span>{toPersianDigits(displayedElements.length)} عنصر فعال</span>
+                  {isDirty && (
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                      دارای تغییرات ذخیره‌نشده
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {activeVersion.importNotice && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 flex items-start gap-2">
+                  <Info className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                  <span>{activeVersion.importNotice}</span>
+                </div>
+              )}
+
+              {viewMode === '3d' ? (
+                <BimThreeViewer
+                  version={activeVersion}
+                  elements={displayedElements}
+                  baselineVersion={
+                    effectiveBaseline && effectiveBaseline.id !== activeVersion.id
+                      ? effectiveBaseline
+                      : undefined
+                  }
+                  liveIfcMeshes={liveIfcMeshesByVersion[activeVersion.id] ?? null}
+                  selectedGlobalId={selectedGlobalId}
+                  canEdit={canManageBim}
+                  isDirty={isDirty}
+                  canUndo={undoStack.length > 0}
+                  savingEdit={savingEdit}
+                  onSelectElement={(el) => setSelectedGlobalId(el.globalId)}
+                  onUpdateElement={handleUpdateElement}
+                  onAddElement={handleAddElement}
+                  onDuplicateElement={handleDuplicateElement}
+                  onDeleteElement={handleDeleteElement}
+                  onUndo={handleUndoEdit}
+                  onSaveEditedVersion={() => void handleSaveEditedVersion()}
+                />
+              ) : (
+                <BimArchitecturalViews
+                  mode={viewMode}
+                  projectName={project.title}
+                  version={activeVersion}
+                  elements={displayedElements}
+                  selectedGlobalId={selectedGlobalId}
+                  onSelectElement={(el) => setSelectedGlobalId(el.globalId)}
+                />
+              )}
+            </div>
           ) : (
-            <EmptyState title="هنوز مدل IFC برای این پروژه بارگذاری نشده است" />
+            <EmptyState title="هنوز مدل BIM برای این پروژه بارگذاری نشده است" />
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* Right: Upload IFC Form (matching mockup) */}
+            {/* Right: Multi-Format BIM Upload Form */}
             <form
               onSubmit={handleUploadIfc}
               className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
             >
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-[#0F2537]">بارگذاری مدل IFC</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#0F2537]">
+                  بارگذاری فایل مدل BIM (IFC / Revit / ArchiCAD)
+                </h2>
                 <span className="text-[11px] text-slate-500">
-                  موتور پردازش: {state.integrations.ifcWorkerConfigured ? 'IfcOpenShell Worker + web-ifc' : 'web-ifc محلی (STEP/WASM)'}
+                  موتور پردازش: {state.integrations.ifcWorkerConfigured ? 'IfcOpenShell Worker + web-ifc WASM' : 'web-ifc WASM محلی + مبدل Revit/ArchiCAD'}
                 </span>
               </div>
 
@@ -529,7 +757,7 @@ export default function ProjectBimPage() {
                   <input
                     value={versionNote}
                     onChange={(e) => setVersionNote(e.target.value)}
-                    placeholder="مثلاً: اصلاح دیوار راهرو"
+                    placeholder="مثلاً: خروجی Revit معماری طبقه همکف"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
@@ -548,12 +776,21 @@ export default function ProjectBimPage() {
                 className="rounded-xl border-2 border-dashed border-[#0E7C7B]/50 bg-[#E6F6F3]/40 p-5 text-center space-y-2"
               >
                 <Upload className="w-7 h-7 text-[#0E7C7B] mx-auto" />
-                <div className="text-sm font-bold text-[#0F2537]">انتخاب فایل IFC</div>
-                <p className="text-xs text-slate-500">فایل IFC را انتخاب یا به اینجا بکشید</p>
+                <div className="text-sm font-bold text-[#0F2537]">
+                  انتخاب فایل IFC، Revit (.rvt / .rfa) یا ArchiCAD (.pln / .pla / .bimx)
+                </div>
+                <p className="text-xs text-slate-500">
+                  پس از بارگذاری، مدل در نمای سه‌بعدی، پلان معماری، مقطع، نما و شیت نقشه آماده نمایش و ویرایش می‌شود
+                </p>
+                <div className="flex items-center justify-center gap-2 text-[11px] font-mono text-slate-600" dir="ltr">
+                  <span className="px-2 py-0.5 rounded bg-white border border-slate-200">.ifc</span>
+                  <span className="px-2 py-0.5 rounded bg-white border border-slate-200">.rvt / .rfa</span>
+                  <span className="px-2 py-0.5 rounded bg-white border border-slate-200">.pln / .pla / .bpn / .bimx</span>
+                </div>
                 <input
                   ref={ifcInputRef}
                   type="file"
-                  accept=".ifc"
+                  accept=".ifc,.rvt,.rfa,.pln,.pla,.bpn,.bimx"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0] || null;
@@ -567,7 +804,7 @@ export default function ProjectBimPage() {
                   onClick={() => ifcInputRef.current?.click()}
                   className="px-4 py-1.5 rounded-lg border border-[#0E7C7B] bg-white text-[#0E7C7B] text-xs font-semibold hover:bg-[#E6F6F3]"
                 >
-                  انتخاب فایل
+                  انتخاب فایل مدل
                 </button>
               </div>
 
@@ -586,7 +823,7 @@ export default function ProjectBimPage() {
                 disabled={busy || !canManageBim || !ifcFile}
                 className="w-full py-2.5 rounded-xl bg-[#0E7C7B] text-white text-sm font-bold hover:bg-[#0A6261] disabled:opacity-50"
               >
-                {busy ? 'در حال پردازش فایل IFC...' : 'بارگذاری و پردازش'}
+                {busy ? 'در حال پردازش و استخراج نماهای BIM...' : 'بارگذاری، پردازش و تولید نماها'}
               </button>
             </form>
 

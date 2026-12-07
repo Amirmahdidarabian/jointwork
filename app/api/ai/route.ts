@@ -60,6 +60,7 @@ export async function POST(req: NextRequest) {
         phaseTitle: body.phaseTitle || 'اجرا',
         title: body.title.trim(),
         description: body.description?.trim() || '',
+        aiSettings: auth.db.aiSettings,
       });
       return NextResponse.json({ suggestion: result });
     }
@@ -69,6 +70,7 @@ export async function POST(req: NextRequest) {
         kind: body.kind || 'task',
         projectTitle: auth.db.projects.find((p) => p.id === body.projectId)?.title,
         query: body.query || '',
+        aiSettings: auth.db.aiSettings,
       });
       return NextResponse.json({ suggestions });
     }
@@ -87,6 +89,7 @@ export async function POST(req: NextRequest) {
         projectTitle: proj?.title || 'پروژه',
         changeText: body.changeText.trim(),
         tasks,
+        aiSettings: auth.db.aiSettings,
       });
       return NextResponse.json({ spec });
     }
@@ -142,6 +145,7 @@ export async function POST(req: NextRequest) {
       const analysis = await analyzeTranscriptWithGemini({
         title: meeting.title,
         segments: meeting.transcriptSegments,
+        aiSettings: auth.db.aiSettings,
       });
       const updated = await mutateDatabase((db) => {
         const m = db.meetings.find((item) => item.id === body.meetingId);
@@ -251,6 +255,7 @@ export async function POST(req: NextRequest) {
         plannedEnd: task.baselineEndDate,
         actualOrForecastEnd: task.actualEndDate || task.endDate,
         evidenceItems,
+        aiSettings: auth.db.aiSettings,
       });
 
       const saved = await mutateDatabase((db) => {
@@ -310,6 +315,7 @@ export async function POST(req: NextRequest) {
         criterionLabel: crit.label,
         currentScore,
         performanceSummary: perfText || 'بدون کار ثبت‌شده در این بازه',
+        aiSettings: auth.db.aiSettings,
       });
 
       const created = await mutateDatabase((db) => {

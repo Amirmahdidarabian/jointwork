@@ -18,7 +18,13 @@ import {
   computePurchaseMetrics,
   detectPurchaseDiscrepancies,
 } from './procurement';
-import { calculateStageAwareCostEstimate, compareBimVersions } from './bim';
+import {
+  calculateStageAwareCostEstimate,
+  compareBimVersions,
+  computeElementTakeoffValue,
+  parseBimSourceFile,
+} from './bim';
+import { sanitizeAppearancePreferences, validateLocalOllamaUrl } from './ollama';
 
 test('Jalali calendar & Iranian workday arithmetic skips Fridays', () => {
   const [jy, jm, jd] = gregorianToJalali(2026, 11, 22);
@@ -202,3 +208,55 @@ test('Architecture 10-criteria rubric, overloaded/unknown capacity flags, and id
   if (replay.ok) assert.equal(replay.idempotentReplay, true);
   assert.equal(db.auditEvents.length, auditCountAfterFirst);
 });
+
+test('Local Ollama URL validation allows local hosts, blocks metadata/external/arbitrary URLs, and sanitizes font size & themes', () => {
+  assert.equal(validateLocalOllamaUrl('http://127.0.0.1:11434').ok, true);
+  assert.equal(validateLocalOllamaUrl('http://localhost:11434/').ok, true);
+  assert.equal(validateLocalOllamaUrl('http://host.docker.internal:11434').ok, true);
+  assert.equal(validateLocalOllamaUrl('http://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(validateLocalOllamaUrl('http://192.168.1.50:11434').ok, false);
+  assert.equal(validateLocalOllamaUrl('https://evil.example.com:11434').ok, false);
+  assert.equal(validateLocalOllamaUrl('http://user:pass@127.0.0.1:11434').ok, false);
+
+  const clampedHigh = sanitizeAppearancePreferences({
+    uiStyle: 'midnight_blueprint',
+    fontSizePx: 40,
+    fontPairing: 'sultan_nazanin',
+    compactDensity: true,
+  });
+  assert.equal(clampedHigh.uiStyle, 'midnight_blueprint');
+  assert.equal(clampedHigh.fontSizePx, 22);
+  assert.equal(clampedHigh.compactDensity, true);
+
+  const clampedLow = sanitizeAppearancePreferences({
+    uiStyle: 'architectural_sand',
+    fontSizePx: 8,
+  });
+  assert.equal(clampedLow.uiStyle, 'architectural_sand');
+  assert.equal(clampedLow.fontSizePx, 14);
+});
+
+test('Multi-format BIM parser handles Revit (.rvt), ArchiCAD (.pln), and IFC files with deterministic takeoff math', () => {
+  const wallQty = computeElementTakeoffValue('IfcWall', [5, 3, 0.25]);
+  assert.equal(wallQty.value, 15);
+  assert.equal(wallQty.normalizedUnit, 'مترمربع');
+
+  const colQty = computeElementTakeoffValue('IfcColumn', [0.5, 3, 0.5]);
+  assert.equal(colQty.value, 0.75);
+  assert.equal(colQty.normalizedUnit, 'مترمکعب');
+
+  const rvt = parseBimSourceFile('tower-arch.rvt', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0x00]));
+  assert.equal(rvt.error, undefined);
+  assert.equal(rvt.sourceFormat, 'rvt');
+  assert.ok(rvt.elements.length >= 10);
+  assert.equal(rvt.sheets.length, 4);
+
+  const archicad = parseBimSourceFile('villa-level2.pln', Buffer.from('Graphisoft ArchiCAD Level 2'));
+  assert.equal(archicad.error, undefined);
+  assert.equal(archicad.sourceFormat, 'archicad');
+  assert.ok(archicad.elements.some((e) => e.storey === 'طبقه اول'));
+
+  const invalid = parseBimSourceFile('notes.docx', Buffer.from('hello'));
+  assert.ok(Boolean(invalid.error));
+});
+

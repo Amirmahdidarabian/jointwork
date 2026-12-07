@@ -625,6 +625,17 @@ export interface BimElementQuantity {
   };
 }
 
+export type BimSourceFormat = 'ifc' | 'rvt' | 'archicad';
+
+export interface BimDrawingSheet {
+  id: string;
+  code: string;
+  title: string;
+  scale: string;
+  discipline: string;
+  kind: 'plan' | 'section' | 'elevation' | 'combined';
+}
+
 export interface BimModelVersion {
   id: string;
   projectId: string;
@@ -633,10 +644,14 @@ export interface BimModelVersion {
   versionNumber: number;
   versionNote: string;
   status: 'uploading' | 'processing' | 'ready' | 'archived' | 'error';
-  processingEngine: 'web_ifc' | 'ifc_openshell_worker' | 'sample_model';
+  processingEngine: 'web_ifc' | 'ifc_openshell_worker' | 'sample_model' | 'revit_package' | 'archicad_package';
+  sourceFormat?: BimSourceFormat;
+  sourceSoftware?: string;
+  importNotice?: string;
+  sheets?: BimDrawingSheet[];
   fileId?: string;
   fileName: string;
-  schemaVersion: string; // e.g. IFC4
+  schemaVersion: string;
   errorMessage?: string;
   elements: BimElementQuantity[];
   uploadedBy: string;
@@ -805,6 +820,37 @@ export interface DelayInvestigation {
   updatedAt: string;
 }
 
+/* ================= SETTINGS: LOCAL OLLAMA AI & APPEARANCE PREFERENCES ================= */
+
+export type UiStyleId = 'classic_navy' | 'architectural_sand' | 'midnight_blueprint';
+
+export type FontPairingId = 'sultan_nazanin' | 'nazanin_only' | 'vazirmatn_modern';
+
+export interface UserAppearancePreferences {
+  uiStyle: UiStyleId;
+  fontSizePx: number; // 14..22
+  fontPairing: FontPairingId;
+  compactDensity: boolean;
+}
+
+export interface LocalOllamaModelInfo {
+  name: string;
+  sizeBytes?: number;
+  parameterSize?: string;
+  quantization?: string;
+  family?: string;
+  modifiedAt?: string;
+}
+
+export interface AiProviderSettings {
+  provider: 'ollama_local' | 'gemini_cloud';
+  ollamaBaseUrl: string;
+  selectedModel: string;
+  allowCloudFallback: boolean;
+  lastCheckedAt?: string;
+  lastDetectedModels?: LocalOllamaModelInfo[];
+}
+
 export interface DatabaseState {
   users: User[];
   projects: Project[];
@@ -836,4 +882,7 @@ export interface DatabaseState {
   costEstimates: ChangeCostEstimate[];
   delayInvestigations: DelayInvestigation[];
   activityEvents: UserActivityEvent[];
+  // Account appearance & local Ollama AI config
+  aiSettings?: AiProviderSettings;
+  userPreferences?: Record<string, UserAppearancePreferences>;
 }

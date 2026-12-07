@@ -92,3 +92,152 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a9b9;
 }
+
+/* ================= FONT PAIRING OVERRIDES ================= */
+html[data-font-pairing="nazanin_only"],
+html[data-font-pairing="nazanin_only"] body,
+html[data-font-pairing="nazanin_only"] h1,
+html[data-font-pairing="nazanin_only"] h2,
+html[data-font-pairing="nazanin_only"] h3 {
+  font-family: "B Nazanin", Tahoma, sans-serif;
+}
+
+html[data-font-pairing="vazirmatn_modern"],
+html[data-font-pairing="vazirmatn_modern"] body,
+html[data-font-pairing="vazirmatn_modern"] h1,
+html[data-font-pairing="vazirmatn_modern"] h2,
+html[data-font-pairing="vazirmatn_modern"] h3 {
+  font-family: var(--font-vazirmatn), "B Nazanin", Tahoma, sans-serif;
+}
+
+/* ================= UI STYLE 2: ARCHITECTURAL SAND (معماری گرم و سنگی) ================= */
+html[data-ui-style="architectural_sand"],
+html[data-ui-style="architectural_sand"] body,
+html[data-ui-style="architectural_sand"] .jw-shell-root {
+  background-color: #f6f1e9 !important;
+  color: #2b2118 !important;
+}
+
+html[data-ui-style="architectural_sand"] aside[aria-label="منوی اصلی"],
+html[data-ui-style="architectural_sand"] .jw-mobile-sidebar {
+  background-color: #261e19 !important;
+  border-color: #3d3027 !important;
+}
+
+html[data-ui-style="architectural_sand"] header {
+  background-color: #fdfaf5 !important;
+  border-color: #e4d9c9 !important;
+}
+
+html[data-ui-style="architectural_sand"] .bg-white {
+  background-color: #fffdf9 !important;
+}
+
+html[data-ui-style="architectural_sand"] .border-slate-200,
+html[data-ui-style="architectural_sand"] .border-slate-200\/90,
+html[data-ui-style="architectural_sand"] .border-slate-300 {
+  border-color: #e2d6c5 !important;
+}
+
+html[data-ui-style="architectural_sand"] .bg-\[\#0E7C7B\] {
+  background-color: #9a5226 !important;
+}
+
+html[data-ui-style="architectural_sand"] .hover\:bg-\[\#0A6261\]:hover {
+  background-color: #7c401c !important;
+}
+
+html[data-ui-style="architectural_sand"] .text-\[\#0E7C7B\],
+html[data-ui-style="architectural_sand"] .text-\[\#0D7A72\] {
+  color: #9a5226 !important;
+}
+
+html[data-ui-style="architectural_sand"] .bg-\[\#E6F6F3\],
+html[data-ui-style="architectural_sand"] .bg-\[\#E6F6F3\]\/40 {
+  background-color: #f6e7d8 !important;
+}
+
+html[data-ui-style="architectural_sand"] .border-\[\#0E7C7B\] {
+  border-color: #9a5226 !important;
+}
+
+html[data-ui-style="architectural_sand"] .text-\[\#0F2537\] {
+  color: #2b2118 !important;
+}
+
+/* ================= UI STYLE 3: MIDNIGHT BLUEPRINT (بلپرینت شب / تاریک مهندسی) ================= */
+html[data-ui-style="midnight_blueprint"],
+html[data-ui-style="midnight_blueprint"] body,
+html[data-ui-style="midnight_blueprint"] .jw-shell-root {
+  background-color: #0b1220 !important;
+  color: #e2e8f0 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] aside[aria-label="منوی اصلی"],
+html[data-ui-style="midnight_blueprint"] .jw-mobile-sidebar {
+  background-color: #070c16 !important;
+  border-color: #1e293b !important;
+}
+
+html[data-ui-style="midnight_blueprint"] header {
+  background-color: #111b2e !important;
+  border-color: #1e2d45 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .bg-white {
+  background-color: #131f33 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .bg-slate-50,
+html[data-ui-style="midnight_blueprint"] .bg-slate-50\/70,
+html[data-ui-style="midnight_blueprint"] .bg-slate-100 {
+  background-color: #192842 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .border-slate-100,
+html[data-ui-style="midnight_blueprint"] .border-slate-200,
+html[data-ui-style="midnight_blueprint"] .border-slate-200\/90,
+html[data-ui-style="midnight_blueprint"] .border-slate-300 {
+  border-color: #263956 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .text-\[\#0F2537\],
+html[data-ui-style="midnight_blueprint"] .text-slate-900,
+html[data-ui-style="midnight_blueprint"] .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .text-slate-700,
+html[data-ui-style="midnight_blueprint"] .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .text-slate-500,
+html[data-ui-style="midnight_blueprint"] .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .bg-\[\#E6F6F3\],
+html[data-ui-style="midnight_blueprint"] .bg-\[\#E6F6F3\]\/40 {
+  background-color: #10323c !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .text-\[\#0D7A72\],
+html[data-ui-style="midnight_blueprint"] .text-\[\#0B5D56\],
+html[data-ui-style="midnight_blueprint"] .text-\[\#0E7C7B\] {
+  color: #2dd4bf !important;
+}
+
+html[data-ui-style="midnight_blueprint"] input,
+html[data-ui-style="midnight_blueprint"] select,
+html[data-ui-style="midnight_blueprint"] textarea {
+  background-color: #0e1726 !important;
+  color: #f1f5f9 !important;
+  border-color: #2a3f5f !important;
+}
+
+html[data-ui-style="midnight_blueprint"] .hover\:bg-slate-50:hover,
+html[data-ui-style="midnight_blueprint"] .hover\:bg-slate-100:hover {
+  background-color: #1e2f4b !important;
+}
+

@@ -26,6 +26,7 @@ import {
   Cuboid,
   ClockAlert,
   Activity,
+  Settings,
 } from 'lucide-react';
 import { useJointwork } from './JointworkProvider';
 import { toPersianDigits } from '@/lib/jalali';
@@ -94,6 +95,7 @@ function getBreadcrumbs(
     audit: 'تاریخچهٔ تغییرات',
     delay: 'بررسی علت تأخیر',
     activity: 'سوابق فعالیت کاربر',
+    settings: 'تنظیمات حساب، ظاهر و هوش مصنوعی',
   };
 
   crumbs.push({ label: map[parts[0]] || parts[0], href: `/${parts[0]}` });
@@ -214,7 +216,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#F2F6F8] text-[#0F2537]">
+    <div className="jw-shell-root min-h-screen flex bg-[#F2F6F8] text-[#0F2537]">
       {/* Desktop Right-Side Dark Navy Sidebar */}
       <aside
         aria-label="منوی اصلی"
@@ -302,13 +304,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </span>
             )}
           </Link>
+          <Link
+            href="/settings"
+            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+              pathname === '/settings'
+                ? 'bg-[#0E7C7B] text-white'
+                : 'text-slate-300 hover:bg-white/8 hover:text-white'
+            }`}
+          >
+            <Settings className="w-4 h-4 shrink-0" />
+            <span>تنظیمات و ظاهر</span>
+          </Link>
         </div>
       </aside>
 
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-[260px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl">
+          <div className="jw-mobile-sidebar w-[260px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl">
             <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
               <div className="flex items-center gap-2">
                 <Boxes className="w-5 h-5 text-[#2DD4BF]" />
@@ -372,6 +385,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Bell className="w-4 h-4" />
                 <span>اعلان‌ها ({toPersianDigits(unreadCount)})</span>
               </Link>
+              <Link
+                href="/settings"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
+              >
+                <Settings className="w-4 h-4" />
+                <span>تنظیمات و ظاهر</span>
+              </Link>
             </nav>
           </div>
           <button
@@ -418,7 +439,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Link
+              href="/settings"
+              aria-label="تنظیمات حساب، سبک ظاهر و هوش مصنوعی لوکال"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                pathname === '/settings'
+                  ? 'bg-[#0E7C7B] text-white border-[#0E7C7B]'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-[#0F2537]'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              <span>تنظیمات</span>
+            </Link>
+
             <Link
               href="/notifications"
               aria-label={`اعلان‌ها (${toPersianDigits(unreadCount)} خوانده‌نشده)`}
@@ -505,6 +539,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           </button>
                         );
                       })}
+                    </div>
+                    <div className="pt-1 mt-1 border-t border-slate-100">
+                      <Link
+                        href="/settings"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-[#0E7C7B] hover:bg-[#E6F6F3] transition-colors"
+                      >
+                        <Settings className="w-4 h-4" />
+                        <span>تنظیمات حساب، سبک UI و اندازه فونت</span>
+                      </Link>
                     </div>
                   </div>
                 )}

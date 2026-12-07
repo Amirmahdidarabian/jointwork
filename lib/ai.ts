@@ -1,5 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { generateJsonWithOllama, getDefaultAiSettings, probeLocalOllama } from './ollama';
 import type {
+  AiProviderSettings,
   MeetingAnalysis,
   ScheduleChangeSpec,
   Task,
@@ -20,12 +22,58 @@ function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim().length < 10) {
     throw new AIProviderError(
-      'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور پیکربندی نشده است. اطلاعات شما ذخیره شده و می‌توانید به‌صورت دستی ادامه دهید یا پس از تنظیم کلید مجدداً تلاش کنید.',
+      'سرویس هوش مصنوعی لوکال Ollama شناسایی نشد و کلید ابری (GEMINI_API_KEY) نیز تنظیم نشده است. از بخش «تنظیمات» وضعیت Ollama و مدل لوکال را بررسی کنید.',
       503,
       'AI_NOT_CONFIGURED'
     );
   }
   return new GoogleGenAI({ apiKey });
+}
+
+async function tryLocalOllamaJson<T>(
+  aiSettings: AiProviderSettings | undefined,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<T | null> {
+  const cfg = aiSettings || getDefaultAiSettings();
+  if (cfg.provider !== 'ollama_local') return null;
+
+  let model = cfg.selectedModel?.trim() || '';
+  if (!model) {
+    const probe = await probeLocalOllama(cfg.ollamaBaseUrl);
+    if (probe.available && probe.models[0]?.name) {
+      model = probe.models[0].name;
+    }
+  }
+
+  if (!model) {
+    if (!cfg.allowCloudFallback) {
+      throw new AIProviderError(
+        'سرویس لوکال Ollama در دسترس نیست یا مدلی انتخاب نشده است. لطفاً از بخش «تنظیمات» سرویس Ollama را بررسی و یک مدل لوکال انتخاب کنید.',
+        503,
+        'OLLAMA_NOT_READY'
+      );
+    }
+    return null;
+  }
+
+  try {
+    return await generateJsonWithOllama<T>({
+      baseUrl: cfg.ollamaBaseUrl,
+      model,
+      systemPrompt,
+      userPrompt,
+    });
+  } catch {
+    if (!cfg.allowCloudFallback) {
+      throw new AIProviderError(
+        `ارتباط با مدل لوکال Ollama (${model}) برقرار نشد. از بخش «تنظیمات» وضعیت سرویس لوکال را بررسی کنید.`,
+        502,
+        'OLLAMA_CALL_FAILED'
+      );
+    }
+    return null;
+  }
 }
 
 export async function interpretTaskWithGemini(params: {
@@ -34,12 +82,38 @@ export async function interpretTaskWithGemini(params: {
   phaseTitle: string;
   title: string;
   description: string;
+  aiSettings?: AiProviderSettings;
 }): Promise<{
   clearerDescription: string;
   estimatedDurationDays: number;
   estimatedHours: number;
   subtasks: string[];
 }> {
+  const promptText = `شما دستیار فنی مدیریت پروژه ساختمانی هستید. برای فعالیت زیر در پروژه «${params.projectTitle}» (${params.projectType} - ${params.phaseTitle}) یک «تفسیر کار» دقیق، اجرایی و فارسی ارائه بده:
+عنوان کار: ${params.title}
+توضیح فعلی: ${params.description || 'ثبت نشده'}
+
+خروجی را فقط به صورت JSON با کلیدهای clearerDescription (رشته)، estimatedDurationDays (عدد صحیح ۱ تا ۳۰)، estimatedHours (عدد صحیح ۴ تا ۲۴۰) و subtasks (آرایه‌ای از ۳ تا ۵ زیرکار اجرایی فارسی) تولید کن.`;
+
+  const localRes = await tryLocalOllamaJson<{
+    clearerDescription?: string;
+    estimatedDurationDays?: number;
+    estimatedHours?: number;
+    subtasks?: string[];
+  }>(
+    params.aiSettings,
+    'تو دستیار فنی مدیریت پروژه‌های ساختمانی هستی و خروجی را صرفاً به‌صورت JSON معتبر فارسی برمی‌گردانی.',
+    promptText
+  );
+  if (localRes) {
+    return {
+      clearerDescription: String(localRes.clearerDescription || params.description),
+      estimatedDurationDays: Math.min(30, Math.max(1, Math.round(Number(localRes.estimatedDurationDays) || 3))),
+      estimatedHours: Math.min(240, Math.max(4, Math.round(Number(localRes.estimatedHours) || 24))),
+      subtasks: Array.isArray(localRes.subtasks) ? localRes.subtasks.slice(0, 6).map(String) : [],
+    };
+  }
+
   const ai = getAiClient();
   try {
     const response = await ai.models.generateContent({
@@ -94,7 +168,17 @@ export async function autocompleteTitleWithGemini(params: {
   kind: 'task' | 'project';
   projectTitle?: string;
   query: string;
+  aiSettings?: AiProviderSettings;
 }): Promise<string[]> {
+  const localRes = await tryLocalOllamaJson<{ suggestions?: string[] }>(
+    params.aiSettings,
+    'خروجی را فقط به‌صورت JSON شامل کلید suggestions (آرایه ۳ رشته‌ای فارسی) برگردان.',
+    `برای یک پروژه ساختمانی در ایران (${params.projectTitle || 'ساختمانی'})، ۳ پیشنهاد کوتاه و فارسی برای تکمیل عنوان ${params.kind === 'task' ? 'فعالیت اجرایی' : 'پروژه'} بر اساس عبارت «${params.query}» بده.`
+  );
+  if (localRes && Array.isArray(localRes.suggestions)) {
+    return localRes.suggestions.slice(0, 4).map(String);
+  }
+
   const ai = getAiClient();
   try {
     const response = await ai.models.generateContent({
@@ -123,7 +207,24 @@ export async function extractScheduleSpecWithGemini(params: {
   projectTitle: string;
   changeText: string;
   tasks: Pick<Task, 'id' | 'title' | 'durationDays'>[];
+  aiSettings?: AiProviderSettings;
 }): Promise<ScheduleChangeSpec> {
+  const taskListPreview = params.tasks.map((t) => `${t.id}: ${t.title} (${t.durationDays} روز)`).join('\n');
+  const localRes = await tryLocalOllamaJson<ScheduleChangeSpec>(
+    params.aiSettings,
+    'خروجی را فقط به‌صورت JSON شامل کلیدهای kind, targetTaskId, durationDeltaDays, newTaskTitle, newTaskDurationDays برگردان.',
+    `متن درخواست تغییر در پروژه «${params.projectTitle}»:\n${params.changeText}\n\nفهرست فعالیت‌های گانت:\n${taskListPreview}`
+  );
+  if (localRes) {
+    return {
+      kind: localRes.kind === 'add_task' || localRes.kind === 'shift_task' ? localRes.kind : 'extend_task',
+      targetTaskId: localRes.targetTaskId,
+      durationDeltaDays: localRes.durationDeltaDays,
+      newTaskTitle: localRes.newTaskTitle,
+      newTaskDurationDays: localRes.newTaskDurationDays,
+    };
+  }
+
   const ai = getAiClient();
   try {
     const taskList = params.tasks.map((t) => `${t.id}: ${t.title} (${t.durationDays} روز)`).join('\n');
@@ -233,7 +334,37 @@ export async function transcribeAudioWithGemini(params: {
 export async function analyzeTranscriptWithGemini(params: {
   title: string;
   segments: TranscriptSegment[];
+  aiSettings?: AiProviderSettings;
 }): Promise<MeetingAnalysis> {
+  const transcriptText = params.segments
+    .map((s) => `[${s.startSec}s-${s.endSec}s] ${s.speakerName}: ${s.text}`)
+    .join('\n');
+
+  const localRes = await tryLocalOllamaJson<Omit<MeetingAnalysis, 'analyzedAt'>>(
+    params.aiSettings,
+    'خروجی را فقط به‌صورت JSON فارسی شامل کلیدهای topic, summary, decisions, actionItems, ambiguities برگردان.',
+    `متن صورت‌جلسه «${params.title}»:\n${transcriptText}`
+  );
+  if (localRes) {
+    return {
+      topic: localRes.topic || params.title,
+      summary: localRes.summary || '',
+      decisions: (localRes.decisions ?? []).map((d) => ({
+        title: d.title,
+        reason: d.reason,
+        impactType:
+          d.impactType === 'design' || d.impactType === 'coordination' || d.impactType === 'cost'
+            ? d.impactType
+            : 'schedule',
+        ambiguous: Boolean(d.ambiguous),
+        needsReviewNote: d.needsReviewNote,
+      })),
+      actionItems: localRes.actionItems ?? [],
+      ambiguities: localRes.ambiguities ?? [],
+      analyzedAt: new Date().toISOString(),
+    };
+  }
+
   const ai = getAiClient();
   try {
     const transcript = params.segments
@@ -313,6 +444,7 @@ export async function summarizeDelayEvidenceWithGemini(params: {
   plannedEnd: string;
   actualOrForecastEnd: string;
   evidenceItems: Array<{ sourceType: string; sourceId: string; label: string; detail: string }>;
+  aiSettings?: AiProviderSettings;
 }): Promise<{
   summary: string;
   isUnknownCause: boolean;
@@ -325,6 +457,30 @@ export async function summarizeDelayEvidenceWithGemini(params: {
       evidenceCitations: [],
     };
   }
+  const evidenceTextLocal = params.evidenceItems
+    .map((e, i) => `[${i + 1}] (${e.sourceType}:${e.sourceId}) ${e.label}: ${e.detail}`)
+    .join('\n');
+  const localRes = await tryLocalOllamaJson<{
+    summary?: string;
+    isUnknownCause?: boolean;
+    citedIds?: string[];
+  }>(
+    params.aiSettings,
+    'خروجی را فقط به‌صورت JSON شامل کلیدهای summary, isUnknownCause, citedIds برگردان و فقط به شواهد داده‌شده استناد کن.',
+    `شواهد بررسی علت تأخیر فعالیت «${params.taskTitle}»:\n${evidenceTextLocal}`
+  );
+  if (localRes) {
+    const citedSet = new Set(localRes.citedIds ?? []);
+    const citations = params.evidenceItems
+      .filter((e) => citedSet.size === 0 || citedSet.has(e.sourceId))
+      .map((e) => ({ sourceType: e.sourceType, sourceId: e.sourceId, label: e.label }));
+    return {
+      summary: localRes.summary || 'علت نامشخص',
+      isUnknownCause: Boolean(localRes.isUnknownCause),
+      evidenceCitations: citations,
+    };
+  }
+
   const ai = getAiClient();
   try {
     const evidenceText = params.evidenceItems
@@ -377,10 +533,23 @@ export async function proposeSkillRevisionWithGemini(params: {
   criterionLabel: string;
   currentScore: number;
   performanceSummary: string;
+  aiSettings?: AiProviderSettings;
 }): Promise<{
   proposedScore: number;
   reason: string;
 }> {
+  const localRes = await tryLocalOllamaJson<{ proposedScore?: number; reason?: string }>(
+    params.aiSettings,
+    'خروجی را فقط به‌صورت JSON شامل کلیدهای proposedScore (۰ تا ۱۰۰) و reason (رشته فارسی) برگردان.',
+    `برای ارزیابی «${params.employeeName}» در معیار «${params.criterionLabel}» (امتیاز فعلی: ${params.currentScore}) بر اساس سوابق:\n${params.performanceSummary}`
+  );
+  if (localRes) {
+    return {
+      proposedScore: Math.min(100, Math.max(0, Math.round(Number(localRes.proposedScore) || params.currentScore))),
+      reason: String(localRes.reason || 'پیشنهاد بر اساس سوابق تحویل پروژه'),
+    };
+  }
+
   const ai = getAiClient();
   try {
     const response = await ai.models.generateContent({

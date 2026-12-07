@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
+  AiProviderSettings,
   AuditEvent,
   BimModelVersion,
   BimQuantityMapping,
@@ -34,6 +35,7 @@ import type {
   Task,
   User,
   UserActivityEvent,
+  UserAppearancePreferences,
 } from '@/lib/types';
 import type { EmployeePerformanceSummary } from '@/lib/recommendations';
 
@@ -56,6 +58,8 @@ export interface EligibleRecipient {
 export interface JointworkState {
   currentUser: User;
   myRoles: Record<string, ProjectRole>;
+  myPreferences: UserAppearancePreferences;
+  aiSettings: AiProviderSettings;
   users: User[];
   projects: Project[];
   teams: ProjectTeam[];
@@ -93,6 +97,7 @@ export interface JointworkState {
     geminiConfigured: boolean;
     ifcWorkerConfigured: boolean;
     taxProviderConfigured: boolean;
+    ollamaBaseUrl?: string;
   };
 }
 
@@ -103,6 +108,7 @@ interface JointworkContextValue {
   error: string | null;
   refresh: () => Promise<void>;
   switchAccount: (userId: string) => Promise<void>;
+  updateAppearance: (patch: Partial<UserAppearancePreferences>) => Promise<void>;
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   getUser: (userId: string | null | undefined) => User | undefined;
   getProject: (projectId: string | null | undefined) => Project | undefined;
@@ -210,6 +216,20 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     };
   }, [fetchJointworkState]);
 
+  // Apply account-scoped UI style, font pairing, and base font size immediately on <html>
+  const activeUiStyle = state?.myPreferences?.uiStyle || 'classic_navy';
+  const activeFontSize = state?.myPreferences?.fontSizePx || 17;
+  const activeFontPairing = state?.myPreferences?.fontPairing || 'sultan_nazanin';
+  const activeCompact = Boolean(state?.myPreferences?.compactDensity);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.uiStyle = activeUiStyle;
+    root.dataset.fontPairing = activeFontPairing;
+    root.dataset.density = activeCompact ? 'compact' : 'comfortable';
+    root.style.fontSize = `${Math.min(22, Math.max(14, activeFontSize))}px`;
+  }, [activeUiStyle, activeFontSize, activeFontPairing, activeCompact]);
+
   // Observe browser online/offline transitions as browser_observed activity events
   useEffect(() => {
     const reportConnectionChange = (online: boolean) => {
@@ -299,6 +319,41 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     [state]
   );
 
+  const updateAppearance = useCallback(
+    async (patch: Partial<UserAppearancePreferences>) => {
+      // Optimistically apply immediately
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              myPreferences: {
+                ...prev.myPreferences,
+                ...patch,
+              },
+            }
+          : prev
+      );
+      try {
+        const res = await apiFetch('/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ appearance: patch }),
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(err.error || 'خطا در ذخیره تنظیمات ظاهری');
+        }
+        const data = (await res.json()) as { appearance?: UserAppearancePreferences };
+        if (data.appearance) {
+          setState((prev) => (prev ? { ...prev, myPreferences: data.appearance! } : prev));
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات', 'error');
+      }
+    },
+    [apiFetch, showToast]
+  );
+
   return (
     <JointworkContext.Provider
       value={{
@@ -308,6 +363,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
         error,
         refresh: loadState,
         switchAccount,
+        updateAppearance,
         apiFetch,
         getUser,
         getProject,
