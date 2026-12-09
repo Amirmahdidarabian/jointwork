@@ -41,6 +41,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
+    action?: 'single' | 'batch_create';
     projectId?: string;
     phaseId?: string;
     title?: string;
@@ -57,16 +58,163 @@ export async function POST(req: NextRequest) {
     lockType?: TaskLockType;
     lockedDateTime?: string;
     lockReason?: string;
-    subtasks?: Array<{ id?: string; title: string; done?: boolean }>;
+    workPackage?: string;
+    standardRef?: string;
+    subtasks?: Array<{ id?: string; title: string; done?: boolean; completed?: boolean }>;
+    tasks?: Array<{
+      title: string;
+      description?: string;
+      discipline?: DisciplineKey;
+      assigneeId?: string | null;
+      priority?: TaskPriority;
+      durationDays?: number;
+      estimatedHours?: number | null;
+      workPackage?: string;
+      standardRef?: string;
+      subtasks?: Array<string | { title: string; completed?: boolean }>;
+      predecessorIndex?: number | null;
+    }>;
   };
 
-  if (!body.projectId || !body.title?.trim()) {
-    return NextResponse.json({ error: 'پروژه و عنوان کار الزامی است.' }, { status: 400 });
+  if (!body.projectId) {
+    return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
   }
 
   const access = requireProjectAccess(req, body.projectId, 'assign_tasks');
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+  }
+
+  if (body.action === 'batch_create') {
+    if (!Array.isArray(body.tasks) || body.tasks.length === 0) {
+      return NextResponse.json({ error: 'فهرست فعالیت‌ها برای ثبت گروهی خالی است.' }, { status: 400 });
+    }
+
+    const batchOutcome = await mutateDatabase((db) => {
+      const now = new Date().toISOString();
+      const proj = db.projects.find((p) => p.id === body.projectId);
+      const phaseId =
+        body.phaseId || db.phases.find((p) => p.projectId === body.projectId)?.id || '';
+      const existingTasks = db.tasks.filter((t) => t.projectId === body.projectId);
+
+      // Start batch right after the last task in this phase (or project start date)
+      const phaseExisting = existingTasks.filter((t) => t.phaseId === phaseId);
+      const baseStart =
+        body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)
+          ? body.startDate
+          : phaseExisting.length > 0
+            ? addWorkdays(
+                phaseExisting.reduce(
+                  (latest, t) => (t.endDate > latest ? t.endDate : latest),
+                  phaseExisting[0].endDate
+                ),
+                1
+              )
+            : proj?.startDate || '2026-12-06';
+
+      const createdTasks: Task[] = [];
+      let cursorStart = baseStart;
+
+      body.tasks!.forEach((item, idx) => {
+        const cleanTitle = (item.title || '').trim();
+        if (!cleanTitle) return;
+        const duration = Math.max(1, Math.min(180, Math.round(Number(item.durationDays) || 4)));
+        const predTask =
+          typeof item.predecessorIndex === 'number' &&
+          item.predecessorIndex >= 0 &&
+          item.predecessorIndex < createdTasks.length
+            ? createdTasks[item.predecessorIndex]
+            : null;
+        const taskStart = predTask ? addWorkdays(predTask.endDate, 1) : cursorStart;
+        const taskEnd = addWorkdays(taskStart, duration - 1);
+        cursorStart = addWorkdays(taskEnd, 1);
+
+        const subtasks = (item.subtasks ?? [])
+          .map((s, sIdx) => {
+            const stTitle = typeof s === 'string' ? s.trim() : (s?.title || '').trim();
+            if (!stTitle) return null;
+            return {
+              id: `st_${Date.now()}_${idx}_${sIdx}`,
+              title: stTitle,
+              completed: typeof s === 'string' ? false : Boolean(s.completed),
+            };
+          })
+          .filter((x): x is { id: string; title: string; completed: boolean } => x !== null);
+
+        const newTask: Task = {
+          id: `tsk_${Date.now()}_${idx}`,
+          projectId: body.projectId!,
+          phaseId,
+          title: cleanTitle,
+          description: (item.description || '').trim(),
+          discipline: item.discipline || 'civil',
+          assigneeId: item.assigneeId ?? null,
+          priority: item.priority || 'medium',
+          status: 'not_started',
+          progress: 0,
+          startDate: taskStart,
+          endDate: taskEnd,
+          durationDays: duration,
+          scheduledStartTime: '08:00',
+          scheduledEndTime: '16:00',
+          lockType: 'none',
+          baselineStartDate: taskStart,
+          baselineEndDate: taskEnd,
+          baselineDurationDays: duration,
+          estimatedHours:
+            item.estimatedHours === null ? null : Number(item.estimatedHours ?? duration * 8),
+          dependencyIds: predTask ? [predTask.id] : [],
+          subtasks,
+          workPackage: item.workPackage?.trim() || undefined,
+          standardRef: item.standardRef?.trim() || undefined,
+          createdAt: now,
+          updatedAt: now,
+        };
+        createdTasks.push(newTask);
+      });
+
+      if (createdTasks.length === 0) {
+        return { error: 'هیچ فعالیت معتبری برای ثبت یافت نشد.', status: 400 as const };
+      }
+
+      const combined = existingTasks.concat(createdTasks);
+      const cycle = detectDependencyCycle(combined);
+      if (!cycle.ok) {
+        return { error: cycle.error || 'وابستگی حلقوی مجاز نیست.', status: 400 as const };
+      }
+
+      const recalc = recalculateProjectSchedule(combined);
+      db.tasks = db.tasks.filter((t) => t.projectId !== body.projectId).concat(recalc.tasks);
+
+      if (proj) {
+        proj.scheduleVersion += 1;
+        proj.updatedAt = now;
+      }
+
+      const phaseObj = db.phases.find((p) => p.id === phaseId);
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_batch_tsk`,
+        projectId: body.projectId!,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'task_updated',
+        title: 'ثبت گروهی فعالیت‌های پیشنهادی AI + RAG',
+        referenceLabel: `${phaseObj?.title || 'فاز پروژه'} (${toPersianDigits(createdTasks.length)} فعالیت)`,
+        afterValue: `${toPersianDigits(createdTasks.length)} کار با زیرکارها و توالی گانت ثبت شد`,
+        createdAt: now,
+      });
+
+      return { tasks: createdTasks, count: createdTasks.length, conflicts: recalc.conflicts };
+    });
+
+    if ('error' in batchOutcome) {
+      return NextResponse.json({ error: batchOutcome.error }, { status: batchOutcome.status });
+    }
+    return NextResponse.json(batchOutcome, { status: 201 });
+  }
+
+  if (!body.title?.trim()) {
+    return NextResponse.json({ error: 'پروژه و عنوان کار الزامی است.' }, { status: 400 });
   }
 
   const duration = Math.max(1, Math.min(180, Math.round(Number(body.durationDays) || 3)));
@@ -129,6 +277,8 @@ export async function POST(req: NextRequest) {
         title: s.title.trim(),
         completed: Boolean((s as { completed?: boolean; done?: boolean }).completed ?? (s as { done?: boolean }).done),
       })),
+      workPackage: body.workPackage?.trim() || undefined,
+      standardRef: body.standardRef?.trim() || undefined,
       createdAt: now,
       updatedAt: now,
     };

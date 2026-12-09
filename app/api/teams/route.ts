@@ -15,6 +15,7 @@ export async function POST(req: NextRequest) {
     action?:
       | 'upsert_user'
       | 'update_membership'
+      | 'remove_membership'
       | 'update_role_permissions'
       | 'save_skill_assessment'
       | 'update_rubric_criteria'
@@ -119,6 +120,11 @@ export async function POST(req: NextRequest) {
             projectRole: body.projectRole,
           });
         }
+        for (const ch of db.chatChannels) {
+          if (ch.projectId === projectId && !ch.participantIds.includes(activeUser.id)) {
+            ch.participantIds.push(activeUser.id);
+          }
+        }
       }
 
       return activeUser;
@@ -139,7 +145,14 @@ export async function POST(req: NextRequest) {
         mem.projectRole = body.projectRole!;
         if (body.teamId) mem.teamId = body.teamId;
       } else {
-        const teamId = body.teamId || db.teams.find((t) => t.projectId === projectId)?.id || '';
+        const targetUser = db.users.find((u) => u.id === body.userId);
+        const teamId =
+          body.teamId ||
+          db.teams.find(
+            (t) => t.projectId === projectId && t.discipline === targetUser?.primaryDiscipline
+          )?.id ||
+          db.teams.find((t) => t.projectId === projectId)?.id ||
+          '';
         db.memberships.push({
           id: `mem_${Date.now()}`,
           projectId,
@@ -148,6 +161,11 @@ export async function POST(req: NextRequest) {
           projectRole: body.projectRole!,
         });
       }
+      for (const ch of db.chatChannels) {
+        if (ch.projectId === projectId && !ch.participantIds.includes(body.userId!)) {
+          ch.participantIds.push(body.userId!);
+        }
+      }
       const targetUser = db.users.find((u) => u.id === body.userId);
       db.auditEvents.unshift({
         id: `aud_${Date.now()}_mem`,
@@ -155,13 +173,56 @@ export async function POST(req: NextRequest) {
         actorId: access.user.id,
         actorLabel: access.user.fullName,
         eventType: 'role_updated',
-        title: 'به‌روزرسانی نقش عضو در پروژه',
+        title: mem ? 'به‌روزرسانی نقش عضو در پروژه' : 'افزودن عضو از بانک افراد به پروژه',
         referenceLabel: targetUser?.fullName || body.userId!,
         beforeValue: prevRole,
         afterValue: PROJECT_ROLE_LABELS[body.projectRole!],
         createdAt: now,
       });
     });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === 'remove_membership') {
+    if (!body.userId) {
+      return NextResponse.json({ error: 'شناسه کاربر الزامی است.' }, { status: 400 });
+    }
+    const outcome = await mutateDatabase((db) => {
+      const project = db.projects.find((p) => p.id === projectId);
+      if (project && project.managerId === body.userId) {
+        return { error: 'مدیر اصلی پروژه قابل حذف نیست؛ ابتدا مدیر پروژه را در تنظیمات پروژه تغییر دهید.', status: 400 as const };
+      }
+      const idx = db.memberships.findIndex(
+        (m) => m.projectId === projectId && m.userId === body.userId
+      );
+      if (idx === -1) {
+        return { error: 'این کاربر در این پروژه عضو نیست.', status: 404 as const };
+      }
+      const removed = db.memberships[idx];
+      db.memberships.splice(idx, 1);
+      for (const ch of db.chatChannels) {
+        if (ch.projectId === projectId) {
+          ch.participantIds = ch.participantIds.filter((id) => id !== body.userId);
+        }
+      }
+      const targetUser = db.users.find((u) => u.id === body.userId);
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_rem_mem`,
+        projectId,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'role_updated',
+        title: 'حذف عضو از پروژه',
+        referenceLabel: targetUser?.fullName || body.userId!,
+        beforeValue: PROJECT_ROLE_LABELS[removed.projectRole],
+        afterValue: 'حذف‌شده از پروژه',
+        createdAt: now,
+      });
+      return { ok: true as const };
+    });
+    if ('error' in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
     return NextResponse.json({ ok: true });
   }
 

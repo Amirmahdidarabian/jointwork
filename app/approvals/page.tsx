@@ -2,7 +2,7 @@
 
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   XCircle,
@@ -10,6 +10,7 @@ import {
   RefreshCw,
   AlertTriangle,
   ExternalLink,
+  Filter,
 } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import {
@@ -24,12 +25,15 @@ import { ErpProcessStepper } from '@/components/ui/ErpProcessStepper';
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 
 function ApprovalsInboxContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const urlProjectId = searchParams.get('projectId') || '';
   const initialDecisionId = searchParams.get('decisionId') || '';
   const initialReportId = searchParams.get('reportId') || '';
 
   const { state, getUser, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
+  const projectFilter = urlProjectId || 'all';
   const [tab, setTab] = useState<'decisions' | 'reports'>(
     initialReportId && !initialDecisionId ? 'reports' : 'decisions'
   );
@@ -41,8 +45,12 @@ function ApprovalsInboxContent() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const decisions = state?.decisions ?? [];
-  const reports = state?.reports ?? [];
+  const decisions = (state?.decisions ?? []).filter((d) =>
+    projectFilter === 'all' ? true : d.projectId === projectFilter
+  );
+  const reports = (state?.reports ?? []).filter((r) =>
+    projectFilter === 'all' ? true : r.projectId === projectFilter
+  );
 
   const activeDecision =
     decisions.find((d) => d.id === selectedDecisionId) ??
@@ -186,11 +194,40 @@ function ApprovalsInboxContent() {
     activeDecision.lastPreview &&
     activeDecision.lastPreview.baseScheduleVersion !== activeDecisionProject.scheduleVersion;
 
+  const filteredProjectObj = projectFilter !== 'all' ? getProject(projectFilter) : undefined;
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="کارتابل بررسی و تأیید"
+        title={
+          filteredProjectObj
+            ? `کارتابل بررسی و تأیید · ${filteredProjectObj.title}`
+            : 'کارتابل بررسی و تأیید'
+        }
         subtitle="بررسی مرحله‌بندی‌شده درخواست‌های تغییر و گزارش‌ها با پیش‌نمایش اثر قطعی روی گانت و برآورد هزینه"
+        actions={
+          <div className="flex items-center gap-2">
+            <Filter className="w-4 h-4 text-slate-400" />
+            <select
+              aria-label="فیلتر پروژه در کارتابل بررسی"
+              value={projectFilter}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedDecisionId('');
+                setSelectedReportId('');
+                router.replace(next === 'all' ? '/approvals' : `/approvals?projectId=${next}`);
+              }}
+              className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#0F2537] focus:outline-none focus:border-[#0E7C7B]"
+            >
+              <option value="all">همه پروژه‌ها ({toPersianDigits(state.projects.length)})</option>
+              {state.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        }
       />
 
       <ErpProcessStepper
@@ -200,7 +237,7 @@ function ApprovalsInboxContent() {
             id: 'receive',
             label: 'دریافت درخواست و مستندات',
             subtitle: `${toPersianDigits(decisions.length + reports.length)} پرونده ثبت‌شده`,
-            status: 'completed',
+            status: decisions.length + reports.length > 0 ? 'completed' : 'current',
           },
           {
             id: 'impact',
@@ -208,7 +245,12 @@ function ApprovalsInboxContent() {
             subtitle: activeDecision?.lastPreview
               ? `تغییر پایان پروژه: ${activeDecision.lastPreview.projectEndDeltaDays >= 0 ? '+' : ''}${toPersianDigits(activeDecision.lastPreview.projectEndDeltaDays)} روز`
               : 'مقایسه خط مبنا و مسیر بحرانی',
-            status: activeDecision?.status === 'pending_review' ? 'current' : 'completed',
+            status:
+              decisions.length === 0
+                ? 'upcoming'
+                : activeDecision?.status === 'pending_review'
+                  ? 'current'
+                  : 'completed',
           },
           {
             id: 'decide',
@@ -254,8 +296,33 @@ function ApprovalsInboxContent() {
       {tab === 'decisions' ? (
         decisions.length === 0 ? (
           <EmptyState
-            title="درخواست تغییری برای بررسی وجود ندارد"
-            description="درخواست‌های تغییر ثبت‌شده از جلسات یا گزارش‌ها در این کارتابل نمایش داده می‌شوند."
+            title={
+              filteredProjectObj
+                ? `درخواست تغییری برای پروژه «${filteredProjectObj.title}» ثبت نشده است`
+                : 'درخواست تغییری برای بررسی وجود ندارد'
+            }
+            description="درخواست‌های تغییر ثبت‌شده از جلسات، گزارش‌ها یا بخش تصمیم‌های همین پروژه در این کارتابل نمایش داده می‌شوند."
+            action={
+              filteredProjectObj ? (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Link
+                    href={`/projects/${filteredProjectObj.id}/decisions`}
+                    className="px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs font-semibold hover:bg-[#0A6261]"
+                  >
+                    ثبت درخواست تغییر در این پروژه
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      router.replace('/approvals');
+                    }}
+                    className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50"
+                  >
+                    مشاهده کارتابل همه پروژه‌ها
+                  </button>
+                </div>
+              ) : undefined
+            }
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

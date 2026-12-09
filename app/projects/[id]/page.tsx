@@ -80,66 +80,97 @@ export default function ProjectDashboardPage() {
       {/* 5-Stage Guided Project Lifecycle Stepper */}
       {(() => {
         const pendingDecs = decisions.filter((d) => d.status === 'pending_review');
+        const projectMembersCount = state.memberships.filter((m) => m.projectId === projectId).length;
         const lifecycleSteps: ErpProcessStep[] = [
           {
-            id: 'bim',
-            label: 'مدل BIM و متره',
-            subtitle: `${toPersianDigits(ifcModels.length)} نسخه IFC`,
-            status: ifcModels.length > 0 ? 'completed' : 'current',
-            href: `/projects/${projectId}/bim`,
+            id: 'team',
+            label: 'تیم و اعضای پروژه',
+            subtitle: `${toPersianDigits(projectMembersCount)} عضو از بانک افراد`,
+            status: projectMembersCount > 1 ? 'completed' : 'current',
+            href: `/projects/${projectId}/team`,
+          },
+          {
+            id: 'tasks',
+            label: 'فازها و فعالیت‌ها',
+            subtitle:
+              tasks.length > 0
+                ? `${toPersianDigits(phases.length)} فاز · ${toPersianDigits(tasks.length)} کار`
+                : `${toPersianDigits(phases.length)} فاز آماده ثبت کار`,
+            status: tasks.length > 0 ? 'completed' : 'current',
+            href: `/projects/${projectId}/tasks`,
           },
           {
             id: 'schedule',
             label: 'برنامه گانت و CPM',
-            subtitle: conflicts.length > 0 ? `${toPersianDigits(conflicts.length)} تداخل قفل` : `نسخه ${toPersianDigits(project.scheduleVersion)}`,
-            status: conflicts.length > 0 ? 'current' : 'completed',
+            subtitle:
+              conflicts.length > 0
+                ? `${toPersianDigits(conflicts.length)} تداخل قفل`
+                : tasks.length > 0
+                  ? `نسخه ${toPersianDigits(project.scheduleVersion)}`
+                  : 'در انتظار تعریف کارها',
+            status: conflicts.length > 0 ? 'current' : tasks.length > 0 ? 'completed' : 'upcoming',
             href: `/projects/${projectId}/gantt`,
           },
           {
-            id: 'execution',
-            label: 'اجرای فعالیت‌ها',
-            subtitle: `${toPersianDigits(avgProgress)}٪ پیشرفت کل`,
-            status: avgProgress >= 100 ? 'completed' : 'current',
-            href: `/projects/${projectId}/tasks`,
-          },
-          {
-            id: 'procurement',
-            label: 'تدارکات و فاکتورها',
-            subtitle: openDiscrepancies.length > 0 ? `${toPersianDigits(openDiscrepancies.length)} مغایرت باز` : `${toPersianDigits(purchases.length)} خرید ثبت‌شده`,
-            status: openDiscrepancies.length > 0 ? 'current' : purchases.length > 0 ? 'completed' : 'upcoming',
-            href: `/projects/${projectId}/procurement`,
+            id: 'bim',
+            label: 'مدل BIM و متره',
+            subtitle: `${toPersianDigits(ifcModels.length)} نسخه IFC`,
+            status: ifcModels.length > 0 ? 'completed' : 'upcoming',
+            href: `/projects/${projectId}/bim`,
           },
           {
             id: 'approvals',
-            label: 'کنترل تغییر و تحویل',
-            subtitle: pendingDecs.length > 0 ? `${toPersianDigits(pendingDecs.length)} تغییر در انتظار` : 'آماده تحویل مرحله‌ای',
-            status: project.status === 'completed' ? 'completed' : pendingDecs.length > 0 ? 'current' : 'upcoming',
-            href: '/approvals',
+            label: 'تدارکات و تأییدیه‌ها',
+            subtitle:
+              pendingDecs.length > 0
+                ? `${toPersianDigits(pendingDecs.length)} تغییر در انتظار`
+                : openDiscrepancies.length > 0
+                  ? `${toPersianDigits(openDiscrepancies.length)} مغایرت خرید`
+                  : 'بدون مورد باز',
+            status:
+              project.status === 'completed'
+                ? 'completed'
+                : pendingDecs.length > 0 || openDiscrepancies.length > 0
+                  ? 'current'
+                  : 'upcoming',
+            href: `/approvals?projectId=${projectId}`,
           },
         ];
 
         const nextStep =
-          conflicts.length > 0
+          projectMembersCount <= 1
             ? {
-                label: 'باز کردن نمودار گانت',
-                description: 'تداخل تاریخ قفل‌شده شناسایی شده است — ابتدا مسیر بحرانی و تأخیر را بررسی کنید.',
-                href: `/projects/${projectId}/gantt`,
+                label: 'افزودن اعضای پروژه از بانک افراد',
+                description: 'ابتدا اعضای کلیدی معماری، سازه و تدارکات این پروژه را از بانک افراد انتخاب کنید.',
+                href: `/projects/${projectId}/team`,
               }
-            : openDiscrepancies.length > 0
+            : tasks.length === 0
               ? {
-                  label: 'رسیدگی به مغایرت خرید',
-                  description: `${toPersianDigits(openDiscrepancies.length)} مغایرت تدارکات منتظر بررسی و تایید است.`,
-                  href: `/projects/${projectId}/procurement`,
-                }
-              : {
-                  label: 'به‌روزرسانی پیشرفت کارها',
-                  description: 'کارهای جاری را بررسی و درصد پیشرفت مرحله فعلی را ثبت کنید.',
+                  label: 'مدیریت فازها و ثبت اولین فعالیت',
+                  description: 'فازهای پروژه را سفارشی‌سازی کنید و اولین کارها و زیرکارها را تعریف نمایید.',
                   href: `/projects/${projectId}/tasks`,
-                };
+                }
+              : conflicts.length > 0
+                ? {
+                    label: 'باز کردن نمودار گانت',
+                    description: 'تداخل تاریخ قفل‌شده شناسایی شده است — ابتدا مسیر بحرانی و تأخیر را بررسی کنید.',
+                    href: `/projects/${projectId}/gantt`,
+                  }
+                : openDiscrepancies.length > 0
+                  ? {
+                      label: 'رسیدگی به مغایرت خرید',
+                      description: `${toPersianDigits(openDiscrepancies.length)} مغایرت تدارکات منتظر بررسی و تایید است.`,
+                      href: `/projects/${projectId}/procurement`,
+                    }
+                  : {
+                      label: 'به‌روزرسانی پیشرفت کارها',
+                      description: 'کارهای جاری را بررسی و درصد پیشرفت مرحله فعلی را ثبت کنید.',
+                      href: `/projects/${projectId}/tasks`,
+                    };
 
         return (
           <ErpProcessStepper
-            title="چرخه ۵ مرحله‌ای اجرای پروژه"
+            title="چرخه ۵ مرحله‌ای راه‌اندازی و اجرای پروژه"
             steps={lifecycleSteps}
             nextAction={nextStep}
           />
@@ -234,7 +265,15 @@ export default function ProjectDashboardPage() {
       {/* Phase Timeline & Recent Decisions */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-bold text-[#0F2537]">پیشرفت فازهای پروژه</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#0F2537]">پیشرفت فازهای پروژه</h2>
+            <Link
+              href={`/projects/${projectId}/tasks`}
+              className="text-xs text-[#0E7C7B] font-semibold hover:underline"
+            >
+              مدیریت فازها و زیرکارها
+            </Link>
+          </div>
           <div className="space-y-4">
             {phases.map((ph) => {
               const phTasks = tasks.filter((t) => t.phaseId === ph.id);
@@ -303,7 +342,7 @@ export default function ProjectDashboardPage() {
               {decisions.slice(0, 5).map((d) => (
                 <Link
                   key={d.id}
-                  href={`/approvals?decisionId=${d.id}`}
+                  href={`/approvals?projectId=${projectId}&decisionId=${d.id}`}
                   className="block p-3.5 rounded-xl border border-slate-200 hover:border-[#0E7C7B] transition-colors space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">

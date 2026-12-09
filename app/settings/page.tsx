@@ -96,7 +96,7 @@ export default function SettingsPage() {
 
   const [provider, setProvider] = useState<'ollama_local' | 'gemini_cloud'>('ollama_local');
   const [ollamaUrl, setOllamaUrl] = useState('http://127.0.0.1:11434');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [selectedModel, setSelectedModel] = useState('gpt-oss:20b');
   const [allowFallback, setAllowFallback] = useState(true);
   const [savingAi, setSavingAi] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -287,12 +287,12 @@ export default function SettingsPage() {
                   ? `سرویس لوکال Ollama فعال و شناسایی شد${probe.version ? ` (نسخه ${probe.version})` : ''}`
                   : 'سرویس لوکال Ollama در حال حاضر روی این نشانی پاسخ نداد'}
               </div>
-              <p className="text-[11px] opacity-90">
-                {probe?.available
-                  ? `${toPersianDigits(probe.models.length)} مدل لوکال روی سیستم یافت شد. مدل دلخواه را از فهرست زیر انتخاب و ذخیره کنید.`
-                  : probe?.error ||
-                    'روی سرور محلی دستور ollama serve را اجرا کنید و مدل دلخواه (مانند qwen2.5 یا llama3.1) را با ollama pull نصب نمایید.'}
-              </p>
+                <p className="text-[11px] opacity-90">
+                  {probe?.available
+                    ? `${toPersianDigits(probe.models.length)} مدل لوکال روی سیستم یافت شد. مدل دلخواه (مثلاً gpt-oss:20b) را انتخاب و ذخیره کنید.`
+                    : probe?.error ||
+                      'روی سرور محلی Ollama (پورت 11434) یا سرور OpenAI-Compatible مانند LM Studio (پورت 1234) / vLLM را اجرا کرده و مدل دلخواه مانند gpt-oss:20b را تنظیم نمایید.'}
+                </p>
             </div>
           </div>
           <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700" dir="ltr">
@@ -374,17 +374,21 @@ export default function SettingsPage() {
                   dir="ltr"
                   value={selectedModel}
                   onChange={(e) => setSelectedModel(e.target.value)}
-                  placeholder="نام مدل لوکال (مثلاً qwen2.5:7b یا llama3.1:8b)"
+                  placeholder="نام مدل لوکال (مثلاً gpt-oss:20b یا qwen2.5:14b)"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
                 />
                 <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
                   <span>پیشنهادهای رایج:</span>
-                  {['qwen2.5:7b', 'llama3.1:8b', 'gemma3:4b', 'mistral:7b'].map((preset) => (
+                  {['gpt-oss:20b', 'qwen2.5:14b', 'qwen2.5:7b', 'llama3.1:8b', 'gemma3:12b'].map((preset) => (
                     <button
                       key={preset}
                       type="button"
                       onClick={() => setSelectedModel(preset)}
-                      className="px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 font-mono"
+                      className={`px-2 py-1 rounded border font-mono transition-colors ${
+                        selectedModel === preset
+                          ? 'border-[#0E7C7B] bg-[#E6F6F3] text-[#0B5D56] font-bold'
+                          : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                      }`}
                       dir="ltr"
                     >
                       {preset}

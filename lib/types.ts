@@ -141,11 +141,14 @@ export interface ScoreRevisionRecord {
   createdAt: string;
 }
 
+export type PhaseStageKey = 'phase_0' | 'phase_1' | 'phase_2' | 'execution' | 'custom';
+
 export interface ProjectPhase {
   id: string;
   projectId: string;
   title: string;
   order: number;
+  stageKey?: PhaseStageKey;
 }
 
 export interface Subtask {
@@ -187,6 +190,8 @@ export interface Task {
   estimatedHours: number | null;
   dependencyIds: string[]; // Finish-to-Start predecessors
   subtasks: Subtask[];
+  workPackage?: string; // e.g. 'تجهیز کارگاه و ایمنی', 'گودبرداری و سازه نگهبان', 'فونداسیون و اسکلت'
+  standardRef?: string; // e.g. 'ضابطه ۸۵۵', 'نشریه ۵۵ — فصل کارهای بتنی'
   // Fixed-date / locked schedule fields (Section 4)
   lockType?: DateLockType;
   lockedDateTime?: string | null; // e.g. '2026-12-10T08:00'

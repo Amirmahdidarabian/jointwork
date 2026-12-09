@@ -7,10 +7,14 @@ import {
   autocompleteTitleWithGemini,
   extractScheduleSpecWithGemini,
   interpretTaskWithGemini,
+  polishProjectScopeWithGemini,
   proposeSkillRevisionWithGemini,
+  suggestPhaseTasksWithRag,
   summarizeDelayEvidenceWithGemini,
   transcribeAudioWithGemini,
 } from '@/lib/ai';
+import { getDeterministicRagBlueprints, retrieveConstructionRagContext } from '@/lib/constructionRag';
+import type { PhaseStageKey } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
@@ -23,8 +27,15 @@ export async function POST(req: NextRequest) {
       | 'analyze_meeting'
       | 'transcribe_chat_voice'
       | 'summarize_delay'
-      | 'propose_skill_revision';
+      | 'propose_skill_revision'
+      | 'polish_project_scope'
+      | 'suggest_phase_tasks'
+      | 'load_rag_templates';
     projectId?: string;
+    projectType?: string;
+    phaseId?: string;
+    stageKey?: PhaseStageKey;
+    selectedWorkPackageIds?: string[];
     title?: string;
     description?: string;
     phaseTitle?: string;
@@ -73,6 +84,106 @@ export async function POST(req: NextRequest) {
         aiSettings: auth.db.aiSettings,
       });
       return NextResponse.json({ suggestions });
+    }
+
+    if (body.action === 'polish_project_scope') {
+      if (!body.description?.trim()) {
+        return NextResponse.json(
+          { error: 'برای ویرایش هوشمند، ابتدا متن توضیحات و محدوده پروژه را بنویسید.' },
+          { status: 400 }
+        );
+      }
+      const polished = await polishProjectScopeWithGemini({
+        title: body.title,
+        projectType: body.projectType,
+        text: body.description,
+        aiSettings: auth.db.aiSettings,
+      });
+      return NextResponse.json(polished);
+    }
+
+    if (body.action === 'suggest_phase_tasks' || body.action === 'load_rag_templates') {
+      if (!body.projectId) {
+        return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
+      }
+      const access = requireProjectAccess(req, body.projectId, 'view_project', auth.db);
+      if ('errorStatus' in access) {
+        return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
+      const proj = auth.db.projects.find((p) => p.id === body.projectId);
+      if (!proj) {
+        return NextResponse.json({ error: 'پروژه یافت نشد.' }, { status: 404 });
+      }
+      const phase = body.phaseId
+        ? auth.db.phases.find((ph) => ph.id === body.phaseId && ph.projectId === body.projectId)
+        : undefined;
+      const phaseTitle = body.phaseTitle?.trim() || phase?.title || 'اجرا و کارگاه';
+      const stageKey = body.stageKey || phase?.stageKey;
+      const existingTaskTitles = auth.db.tasks
+        .filter((t) => t.projectId === body.projectId && (!phase || t.phaseId === phase.id))
+        .map((t) => t.title);
+
+      if (body.action === 'load_rag_templates') {
+        const rag = retrieveConstructionRagContext({
+          projectTitle: proj.title,
+          projectType: proj.projectType,
+          projectDescription: proj.description,
+          phaseTitle,
+          stageKey,
+          selectedWorkPackageIds: body.selectedWorkPackageIds,
+        });
+        const deterministic = getDeterministicRagBlueprints({
+          projectTitle: proj.title,
+          projectType: proj.projectType,
+          projectDescription: proj.description,
+          phaseTitle,
+          stageKey,
+          selectedWorkPackageIds: body.selectedWorkPackageIds,
+          existingTaskTitles,
+        });
+        return NextResponse.json({
+          mode: 'rag_standard_library',
+          engineUsed: 'rag_standard_library',
+          modelName: 'پایگاه دانش ساخت‌وساز (RAG)',
+          detectedStage: deterministic.detectedStage,
+          phaseSummary: `الگوهای استاندارد استخراج‌شده از پایگاه دانش فنی ساخت‌وساز (RAG) برای «${phaseTitle}» در پروژه «${proj.title}».`,
+          ragSources: rag.chunks.map((c) => ({
+            id: c.chunk.id,
+            workPackageLabel: c.chunk.workPackageLabel,
+            standardRef: c.chunk.standardRef,
+            matchedTerms: c.matchedTerms,
+          })),
+          tasks: deterministic.tasks.map((bp, idx) => ({
+            title: bp.title,
+            description: bp.description,
+            discipline: bp.discipline,
+            priority: bp.priority,
+            durationDays: bp.durationDays,
+            estimatedHours: bp.estimatedHours,
+            workPackage: bp.workPackage,
+            standardRef: bp.standardRef,
+            subtasks: bp.subtasks,
+            predecessorIndex: idx > 0 ? idx - 1 : null,
+          })),
+        });
+      }
+
+      const suggested = await suggestPhaseTasksWithRag({
+        projectTitle: proj.title,
+        projectType: proj.projectType,
+        projectDescription: proj.description,
+        targetDurationDays: proj.targetDurationDays,
+        phaseTitle,
+        stageKey,
+        existingTaskTitles,
+        selectedWorkPackageIds: body.selectedWorkPackageIds,
+        aiSettings: auth.db.aiSettings,
+      });
+
+      return NextResponse.json({
+        mode: 'ai_rag',
+        ...suggested,
+      });
     }
 
     if (body.action === 'extract_schedule_spec') {

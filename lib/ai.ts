@@ -1,10 +1,17 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { generateJsonWithOllama, getDefaultAiSettings, probeLocalOllama } from './ollama';
+import {
+  filterDuplicateSuggestedTasks,
+  retrieveConstructionRagContext,
+} from './constructionRag';
 import type {
   AiProviderSettings,
+  DisciplineKey,
   MeetingAnalysis,
+  PhaseStageKey,
   ScheduleChangeSpec,
   Task,
+  TaskPriority,
   TranscriptSegment,
 } from './types';
 
@@ -27,14 +34,32 @@ function getAiClient(): GoogleGenAI {
       'AI_NOT_CONFIGURED'
     );
   }
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 async function tryLocalOllamaJson<T>(
   aiSettings: AiProviderSettings | undefined,
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  opts?: { timeoutMs?: number; numCtx?: number }
 ): Promise<T | null> {
+  const res = await tryLocalOllamaJsonWithMeta<T>(aiSettings, systemPrompt, userPrompt, opts);
+  return res ? res.data : null;
+}
+
+async function tryLocalOllamaJsonWithMeta<T>(
+  aiSettings: AiProviderSettings | undefined,
+  systemPrompt: string,
+  userPrompt: string,
+  opts?: { timeoutMs?: number; numCtx?: number }
+): Promise<{ data: T; modelName: string } | null> {
   const cfg = aiSettings || getDefaultAiSettings();
   if (cfg.provider !== 'ollama_local') return null;
 
@@ -49,7 +74,7 @@ async function tryLocalOllamaJson<T>(
   if (!model) {
     if (!cfg.allowCloudFallback) {
       throw new AIProviderError(
-        'سرویس لوکال Ollama در دسترس نیست یا مدلی انتخاب نشده است. لطفاً از بخش «تنظیمات» سرویس Ollama را بررسی و یک مدل لوکال انتخاب کنید.',
+        'سرویس هوش مصنوعی لوکال در دسترس نیست یا مدلی انتخاب نشده است. لطفاً از بخش «تنظیمات» نشانی Ollama/سرور لوکال و مدل (مثلاً gpt-oss:20b) را بررسی کنید.',
         503,
         'OLLAMA_NOT_READY'
       );
@@ -58,16 +83,19 @@ async function tryLocalOllamaJson<T>(
   }
 
   try {
-    return await generateJsonWithOllama<T>({
+    const data = await generateJsonWithOllama<T>({
       baseUrl: cfg.ollamaBaseUrl,
       model,
       systemPrompt,
       userPrompt,
+      timeoutMs: opts?.timeoutMs,
+      numCtx: opts?.numCtx,
     });
+    return { data, modelName: model };
   } catch {
     if (!cfg.allowCloudFallback) {
       throw new AIProviderError(
-        `ارتباط با مدل لوکال Ollama (${model}) برقرار نشد. از بخش «تنظیمات» وضعیت سرویس لوکال را بررسی کنید.`,
+        `ارتباط با مدل لوکال (${model}) برقرار نشد. مطمئن شوید سرویس لوکال روشن است یا از بخش «تنظیمات» آن را بررسی کنید.`,
         502,
         'OLLAMA_CALL_FAILED'
       );
@@ -584,3 +612,395 @@ ${params.performanceSummary}`,
     );
   }
 }
+
+export async function polishProjectScopeWithGemini(params: {
+  title?: string;
+  projectType?: string;
+  text: string;
+  aiSettings?: AiProviderSettings;
+}): Promise<{
+  polishedText: string;
+  improvements: string[];
+}> {
+  const raw = params.text.trim();
+  if (!raw) {
+    throw new AIProviderError('لطفاً ابتدا توضیح یا یادداشت اولیه محدوده پروژه را بنویسید.', 400, 'EMPTY_TEXT');
+  }
+
+  const systemPrompt =
+    'شما یک معمار ارشد، مهندس ناظر و ویراستار حرفه‌ای متون فنی پروژه‌های ساختمانی در ایران هستید. وظیفه شما ویرایش املایی، رعایت دقیق نیم‌فاصله‌ها و علائم نگارشی فارسی، و بازنویسی متن کاربر به زبان حرفه‌ای و دقیق معماری و مدیریت پروژه ساختمانی (مبتنی بر ادبیات شرح خدمات مهندسین مشاور) است. هیچ عدد، متراژ، موقعیت مکانی یا تعهدی که کاربر ذکر نکرده اضافه یا جعل نکنید. خروجی را صرفاً به‌صورت JSON معتبر فارسی برگردانید.';
+
+  const userPrompt = `اطلاعات پروژه:
+عنوان: ${params.title?.trim() || 'پروژه ساختمانی'}
+نوع کاربری: ${params.projectType?.trim() || 'ساختمانی'}
+
+متن اولیه کاربر برای «توضیحات و محدوده پروژه»:
+"""
+${raw}
+"""
+
+این متن را از نظر املایی، نیم‌فاصله، نگارش استاندارد فارسی و لحن تخصصی معماری/مهندسی ساختمانی بازنویسی و مرتب کن. خروجی JSON با دو کلید:
+- polishedText: متن نهایی ویرایش‌شده و حرفه‌ای (۱ تا ۲ پاراگراف منسجم یا ساختار شفاف)
+- improvements: آرایه‌ای از ۲ تا ۴ مورد کوتاه از اصلاحات انجام‌شده (مثلاً اصلاح املا، بهبود ترمینولوژی معماری، ساختاردهی محدوده کار)`;
+
+  const localRes = await tryLocalOllamaJson<{
+    polishedText?: string;
+    improvements?: string[];
+  }>(params.aiSettings, systemPrompt, userPrompt);
+
+  if (localRes && typeof localRes.polishedText === 'string' && localRes.polishedText.trim()) {
+    return {
+      polishedText: localRes.polishedText.trim(),
+      improvements: Array.isArray(localRes.improvements)
+        ? localRes.improvements.slice(0, 4).map(String)
+        : ['اصلاح املا و نگارش استاندارد معماری'],
+    };
+  }
+
+  const ai = getAiClient();
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: userPrompt,
+      config: {
+        systemInstruction: systemPrompt,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            polishedText: {
+              type: Type.STRING,
+              description: 'متن ویرایش‌شده با املا، نگارش و ادبیات حرفه‌ای معماری و ساختمانی',
+            },
+            improvements: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'فهرست کوتاه اصلاحات املایی و نگارشی انجام‌شده',
+            },
+          },
+          required: ['polishedText', 'improvements'],
+        },
+      },
+    });
+    const text = response.text;
+    if (!text) throw new Error('پاسخ خالی از سرویس هوش مصنوعی');
+    const parsed = JSON.parse(text) as {
+      polishedText?: string;
+      improvements?: string[];
+    };
+    if (!parsed.polishedText || !parsed.polishedText.trim()) {
+      throw new Error('متن اصلاح‌شده دریافت نشد');
+    }
+    return {
+      polishedText: parsed.polishedText.trim(),
+      improvements: Array.isArray(parsed.improvements)
+        ? parsed.improvements.slice(0, 4).map(String)
+        : ['اصلاح املا، نگارش و لحن تخصصی معماری'],
+    };
+  } catch (err) {
+    if (err instanceof AIProviderError) throw err;
+    throw new AIProviderError(
+      'خطا در ارتباط با سرویس هوش مصنوعی برای ویرایش متن پروژه. لطفاً لحظاتی دیگر دوباره تلاش کنید.',
+      502,
+      'AI_PROVIDER_ERROR'
+    );
+  }
+}
+
+export interface SuggestedPhaseTaskItem {
+  title: string;
+  description: string;
+  discipline: DisciplineKey;
+  priority: TaskPriority;
+  durationDays: number;
+  estimatedHours: number;
+  workPackage: string;
+  standardRef: string;
+  subtasks: string[];
+  predecessorIndex: number | null;
+}
+
+export interface PhaseTaskSuggestionResult {
+  engineUsed: 'ollama_local' | 'gemini_cloud';
+  modelName: string;
+  detectedStage: Exclude<PhaseStageKey, 'custom'>;
+  phaseSummary: string;
+  ragSources: Array<{
+    id: string;
+    workPackageLabel: string;
+    standardRef: string;
+    matchedTerms: string[];
+  }>;
+  tasks: SuggestedPhaseTaskItem[];
+}
+
+function sanitizeDiscipline(value: unknown): DisciplineKey {
+  if (value === 'architecture' || value === 'civil' || value === 'mep' || value === 'electrical') {
+    return value;
+  }
+  return 'civil';
+}
+
+function sanitizePriority(value: unknown): TaskPriority {
+  if (value === 'high' || value === 'medium' || value === 'low') {
+    return value;
+  }
+  return 'medium';
+}
+
+function normalizeSuggestedTaskList(
+  rawList: unknown,
+  existingTaskTitles: string[],
+  defaultWorkPackage: string,
+  defaultStandardRef: string
+): SuggestedPhaseTaskItem[] {
+  if (!Array.isArray(rawList)) return [];
+  const mapped: SuggestedPhaseTaskItem[] = rawList
+    .map((item, idx) => {
+      const obj = (item || {}) as Record<string, unknown>;
+      const title = String(obj.title || '').trim();
+      if (!title) return null;
+      const durationDays = Math.min(60, Math.max(1, Math.round(Number(obj.durationDays) || 4)));
+      const estimatedHours = Math.min(
+        480,
+        Math.max(4, Math.round(Number(obj.estimatedHours) || durationDays * 8))
+      );
+      const rawSubs = Array.isArray(obj.subtasks) ? obj.subtasks : [];
+      const subtasks = rawSubs
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      const rawPred = obj.predecessorIndex;
+      const predecessorIndex =
+        typeof rawPred === 'number' && Number.isInteger(rawPred) && rawPred >= 0 && rawPred < idx
+          ? rawPred
+          : idx > 0
+            ? idx - 1
+            : null;
+      return {
+        title,
+        description: String(obj.description || '').trim() || `اجرای استاندارد و کنترل کیفیت ${title}`,
+        discipline: sanitizeDiscipline(obj.discipline),
+        priority: sanitizePriority(obj.priority),
+        durationDays,
+        estimatedHours,
+        workPackage: String(obj.workPackage || defaultWorkPackage).trim() || defaultWorkPackage,
+        standardRef: String(obj.standardRef || defaultStandardRef).trim() || defaultStandardRef,
+        subtasks: subtasks.length > 0 ? subtasks : [`آماده‌سازی و کنترل مدارک ${title}`, `اجرا و تأیید ناظر`],
+        predecessorIndex,
+      };
+    })
+    .filter((x): x is SuggestedPhaseTaskItem => x !== null);
+
+  return filterDuplicateSuggestedTasks(mapped, existingTaskTitles).slice(0, 14);
+}
+
+export async function suggestPhaseTasksWithRag(params: {
+  projectTitle: string;
+  projectType: string;
+  projectDescription: string;
+  targetDurationDays: number;
+  phaseTitle: string;
+  stageKey?: PhaseStageKey;
+  existingTaskTitles: string[];
+  selectedWorkPackageIds?: string[];
+  aiSettings?: AiProviderSettings;
+}): Promise<PhaseTaskSuggestionResult> {
+  const rag = retrieveConstructionRagContext({
+    projectTitle: params.projectTitle,
+    projectType: params.projectType,
+    projectDescription: params.projectDescription,
+    phaseTitle: params.phaseTitle,
+    stageKey: params.stageKey,
+    selectedWorkPackageIds: params.selectedWorkPackageIds,
+  });
+
+  const ragSources = rag.chunks.map((c) => ({
+    id: c.chunk.id,
+    workPackageLabel: c.chunk.workPackageLabel,
+    standardRef: c.chunk.standardRef,
+    matchedTerms: c.matchedTerms,
+  }));
+
+  const isExecution = rag.detectedStage === 'execution';
+  const countGuidance = isExecution
+    ? `بین ${Math.max(4, Math.min(12, rag.chunks.length + 2))} تا ${Math.max(6, Math.min(12, rag.chunks.length * 2))} فعالیت اجرایی منظم و پوشش‌دهنده همه بخش‌های کارگاهی انتخاب‌شده`
+    : 'بین ۴ تا ۷ فعالیت الزامی و تخصصی دقیقاً متناسب با این فاز';
+
+  const existingListText =
+    params.existingTaskTitles.length > 0
+      ? params.existingTaskTitles.map((t) => `- ${t}`).join('\n')
+      : 'فعلاً هیچ فعالیتی در این فاز ثبت نشده است.';
+
+  const systemPrompt =
+    'شما مدیر ارشد برنامه‌ریزی و کنترل پروژه ساختمانی (PMO)، معمار ارشد و مهندس ناظر مسلط بر ضابطه ۸۵۵، نشریه ۵۵، مقررات ملی ساختمان ایران و ساختار شکست کار (WBS) هستید. صرفاً بر اساس اسناد پایگاه دانش RAG ارائه‌شده و مشخصات واقعی پروژه، فعالیت‌های الزامی، تخصصی، قابل اجرا و غیرتکراری را با توالی منطقی و زیرکارهای دقیق فارسی پیشنهاد دهید. خروجی فقط JSON معتبر فارسی باشد.';
+
+  const userPrompt = `مشخصات پروژه:
+- عنوان پروژه: ${params.projectTitle}
+- نوع کاربری: ${params.projectType}
+- مدت هدف کل پروژه: ${params.targetDurationDays} روز کاری
+- توضیحات و محدوده پروژه: ${params.projectDescription || 'توضیح تکمیلی ثبت نشده است (بر اساس عنوان و کاربری پروژه تحلیل کن).'}
+- فاز هدف برای پیشنهاد کارها: «${params.phaseTitle}» (مرحله شناسایی‌شده: ${rag.detectedStage})
+
+فعالیت‌های از پیش ثبت‌شده در این فاز (این موارد را تکرار نکن):
+${existingListText}
+
+اسناد بازیابی‌شده از پایگاه دانش فنی ساخت‌وساز (RAG Context):
+${rag.formattedPromptContext}
+
+وظیفه:
+بر اساس مشخصات پروژه و اسناد RAG بالا، ${countGuidance} تولید کن.
+نکات مهم:
+1. عنوان‌ها و توضیحات را دقیقاً با پروژه «${params.projectTitle}» و جزئیات شرح پروژه (مثلاً تعداد طبقات، پارکینگ، زیرزمین، نوع سازه، نوع نما، تأسیسات) شخصی‌سازی کن.
+2. برای هر فعالیت ۳ تا ۴ زیرکار (subtasks) کاملاً عملیاتی و قابل تیک‌زدن بنویس.
+3. رشته تخصصی (discipline) فقط یکی از مقادیر architecture | civil | mep | electrical باشد.
+4. اولویت (priority) فقط یکی از مقادیر high | medium | low باشد.
+5. فیلد workPackage نام بخش کاری/کارگاهی (مثلاً «تجهیز کارگاه، ایمنی (HSE) و تحویل زمین» یا «گودبرداری و سازه نگهبان» یا «فونداسیون، اسکلت و سقف‌ها» یا «مطالعات ژئوتکنیک») باشد.
+6. فیلد standardRef مرجع استاندارد/نشریه مرتبط از اسناد RAG باشد.
+7. فیلد predecessorIndex شماره اندیس (از ۰) فعالیت پیش‌نیاز منطقی در همین آرایه باشد (یا null برای فعالیت اول).
+
+ساختار دقیق JSON خروجی (بدون هیچ متن اضافی بیرون JSON):
+{
+  "phaseSummary": "خلاصه ۲ جمله‌ای فارسی متناسب با این پروژه",
+  "tasks": [
+    {
+      "title": "عنوان دقیق فعالیت",
+      "description": "شرح فنی اجرایی",
+      "discipline": "architecture | civil | mep | electrical",
+      "priority": "high | medium | low",
+      "durationDays": 6,
+      "estimatedHours": 48,
+      "workPackage": "نام بخش کاری/کارگاهی",
+      "standardRef": "مرجع ضابطه یا مبحث",
+      "predecessorIndex": null,
+      "subtasks": ["زیرکار ۱", "زیرکار ۲", "زیرکار ۳"]
+    }
+  ]
+}`;
+
+  const defaultWp = rag.chunks[0]?.chunk.workPackageLabel || params.phaseTitle;
+  const defaultRef = rag.standardRefs[0] || 'ضابطه ۸۵۵ / نشریه ۵۵';
+
+  const localRes = await tryLocalOllamaJsonWithMeta<{
+    phaseSummary?: string;
+    tasks?: unknown[];
+  }>(params.aiSettings, systemPrompt, userPrompt, {
+    timeoutMs: 110000,
+    numCtx: 12288,
+  });
+
+  if (localRes && Array.isArray(localRes.data.tasks) && localRes.data.tasks.length > 0) {
+    const normalizedLocal = normalizeSuggestedTaskList(
+      localRes.data.tasks,
+      params.existingTaskTitles,
+      defaultWp,
+      defaultRef
+    );
+    if (normalizedLocal.length > 0) {
+      return {
+        engineUsed: 'ollama_local',
+        modelName: localRes.modelName,
+        detectedStage: rag.detectedStage,
+        phaseSummary:
+          String(localRes.data.phaseSummary || '').trim() ||
+          `پیشنهاد هوشمند مدل لوکال (${localRes.modelName}) مبتنی بر پایگاه دانش ساخت‌وساز برای «${params.phaseTitle}»`,
+        ragSources,
+        tasks: normalizedLocal,
+      };
+    }
+  }
+
+  const ai = getAiClient();
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: userPrompt,
+      config: {
+        systemInstruction: systemPrompt,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            phaseSummary: {
+              type: Type.STRING,
+              description: 'خلاصه راهبردی ۲ جمله‌ای فارسی درباره اولویت‌های این فاز برای این پروژه خاص',
+            },
+            tasks: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  discipline: { type: Type.STRING },
+                  priority: { type: Type.STRING },
+                  durationDays: { type: Type.INTEGER },
+                  estimatedHours: { type: Type.INTEGER },
+                  workPackage: { type: Type.STRING },
+                  standardRef: { type: Type.STRING },
+                  predecessorIndex: { type: Type.INTEGER, nullable: true },
+                  subtasks: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: [
+                  'title',
+                  'description',
+                  'discipline',
+                  'priority',
+                  'durationDays',
+                  'estimatedHours',
+                  'workPackage',
+                  'standardRef',
+                  'subtasks',
+                ],
+              },
+            },
+          },
+          required: ['phaseSummary', 'tasks'],
+        },
+      },
+    });
+
+    const text = response.text;
+    if (!text) throw new Error('پاسخ خالی از سرویس هوش مصنوعی');
+    const parsed = JSON.parse(text) as {
+      phaseSummary?: string;
+      tasks?: unknown[];
+    };
+    const tasks = normalizeSuggestedTaskList(
+      parsed.tasks,
+      params.existingTaskTitles,
+      defaultWp,
+      defaultRef
+    );
+    if (tasks.length === 0) {
+      throw new AIProviderError(
+        'همه فعالیت‌های پیشنهادی برای این فاز قبلاً ثبت شده‌اند یا خروجی معتبری دریافت نشد.',
+        422,
+        'NO_NEW_SUGGESTIONS'
+      );
+    }
+
+    return {
+      engineUsed: 'gemini_cloud',
+      modelName: 'gemini-4-hydrogen',
+      detectedStage: rag.detectedStage,
+      phaseSummary:
+        String(parsed.phaseSummary || '').trim() ||
+        `پیشنهاد هوشمند مبتنی بر RAG برای «${params.phaseTitle}» در پروژه «${params.projectTitle}».`,
+      ragSources,
+      tasks,
+    };
+  } catch (err) {
+    if (err instanceof AIProviderError) throw err;
+    throw new AIProviderError(
+      'ارتباط با سرویس هوش مصنوعی برای تولید پیشنهادهای این فاز برقرار نشد. می‌توانید دوباره تلاش کنید یا از دکمه «بارگذاری الگوی استاندارد RAG» استفاده نمایید.',
+      502,
+      'AI_PROVIDER_ERROR'
+    );
+  }
+}
+
+

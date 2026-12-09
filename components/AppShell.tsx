@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -29,8 +29,11 @@ import {
   Settings,
   Search,
   CornerDownLeft,
+  Compass,
+  UserCheck,
 } from 'lucide-react';
 import { useJointwork, useJointworkToast } from './JointworkProvider';
+import { ProjectSetupTour } from './ProjectSetupTour';
 import { toPersianDigits } from '@/lib/jalali';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
 
@@ -90,10 +93,11 @@ function getBreadcrumbs(
       });
       const sub = parts[2];
       if (sub === 'edit') crumbs.push({ label: 'ویرایش پروژه' });
+      else if (sub === 'team') crumbs.push({ label: 'تیم و اعضای پروژه' });
       else if (sub === 'procurement') crumbs.push({ label: 'کنترل خرید و مصالح' });
       else if (sub === 'bim') crumbs.push({ label: 'نمایشگر BIM' });
       else if (sub === 'tasks') {
-        crumbs.push({ label: 'فهرست کارهای پروژه', href: `/projects/${parts[1]}/tasks` });
+        crumbs.push({ label: 'فهرست کارها و فازها', href: `/projects/${parts[1]}/tasks` });
         if (parts[3] === 'new') crumbs.push({ label: 'ثبت کار جدید' });
         else if (parts[3]) {
           crumbs.push({ label: 'جزئیات کار', href: `/projects/${parts[1]}/tasks/${parts[3]}` });
@@ -147,6 +151,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
+  const [tourOpen, setTourOpen] = useState(false);
+  const handleOpenTour = useCallback(() => setTourOpen(true), []);
+  const handleCloseTour = useCallback(() => setTourOpen(false), []);
 
   // Ctrl+K / Cmd+K global ERP command jump (Linear/Procore pattern)
   useEffect(() => {
@@ -168,17 +175,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [state]
   );
 
-  const pendingApprovalsCount = useMemo(() => {
-    if (!state) return 0;
-    const decs = state.decisions.filter((d) => d.status === 'pending_review').length;
-    const reps = state.reports.filter((r) => r.status === 'pending_review').length;
-    return decs + reps;
-  }, [state]);
-
-  const openDiscrepanciesCount = useMemo(
-    () => state?.procurementDiscrepancies.filter((d) => d.status === 'open').length ?? 0,
-    [state]
-  );
+  const isInsideProject = useMemo(() => {
+    const m = pathname.match(/^\/projects\/([^/]+)/);
+    return Boolean(m && m[1] !== 'new' && state?.projects.some((p) => p.id === m[1]));
+  }, [pathname, state?.projects]);
 
   const activeProjectId = useMemo(() => {
     const m = pathname.match(/^\/projects\/([^/]+)/);
@@ -187,6 +187,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
     return state?.projects[0]?.id || 'prj_aftab';
   }, [pathname, state?.projects]);
+
+  const pendingApprovalsCount = useMemo(() => {
+    if (!state) return 0;
+    const decs = state.decisions.filter(
+      (d) => d.status === 'pending_review' && (!isInsideProject || d.projectId === activeProjectId)
+    ).length;
+    const reps = state.reports.filter(
+      (r) => r.status === 'pending_review' && (!isInsideProject || r.projectId === activeProjectId)
+    ).length;
+    return decs + reps;
+  }, [state, isInsideProject, activeProjectId]);
+
+  const openDiscrepanciesCount = useMemo(
+    () =>
+      state?.procurementDiscrepancies.filter(
+        (d) => d.status === 'open' && d.projectId === activeProjectId
+      ).length ?? 0,
+    [state, activeProjectId]
+  );
 
   const navGroups: NavGroup[] = useMemo(
     () => [
@@ -197,7 +216,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           { href: '/', label: 'داشبورد مدیر', icon: LayoutDashboard },
           { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
           {
-            href: '/approvals',
+            href: isInsideProject ? `/approvals?projectId=${activeProjectId}` : '/approvals',
             label: 'بررسی و تأیید',
             icon: ClipboardCheck,
             matchPrefix: '/approvals',
@@ -234,14 +253,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             icon: ShoppingCart,
             badgeCount: openDiscrepanciesCount,
           },
-          { href: '/decisions', label: 'تصمیم‌ها و تغییرات', icon: GitBranch, matchPrefix: '/decisions' },
+          {
+            href: isInsideProject ? `/projects/${activeProjectId}/decisions` : '/decisions',
+            label: 'تصمیم‌ها و تغییرات',
+            icon: GitBranch,
+            matchPrefix: '/decisions',
+          },
         ],
       },
       {
         id: 'governance',
         title: 'هماهنگی و حاکمیت',
         items: [
-          { href: '/teams', label: 'تیم‌ها و اعضا', icon: Users, matchPrefix: '/teams' },
+          {
+            href: `/projects/${activeProjectId}/team`,
+            label: 'تیم و اعضای پروژه',
+            icon: UserCheck,
+          },
+          { href: '/teams', label: 'بانک افراد سازمان', icon: Users, matchPrefix: '/teams' },
           {
             href: `/projects/${activeProjectId}/meetings`,
             label: 'جلسات و مکالمات',
@@ -249,12 +278,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             matchPrefix: '/meetings',
           },
           { href: '/chat', label: 'چت داخلی', icon: MessageSquare, matchPrefix: '/chat' },
-          { href: '/reports', label: 'گزارش‌ها', icon: FileText, matchPrefix: '/reports' },
-          { href: '/audit', label: 'تاریخچهٔ تغییرات', icon: History, matchPrefix: '/audit' },
+          {
+            href: isInsideProject ? `/projects/${activeProjectId}/reports` : '/reports',
+            label: 'گزارش‌ها',
+            icon: FileText,
+            matchPrefix: '/reports',
+          },
+          {
+            href: isInsideProject ? `/projects/${activeProjectId}/audit` : '/audit',
+            label: 'تاریخچهٔ تغییرات',
+            icon: History,
+            matchPrefix: '/audit',
+          },
         ],
       },
     ],
-    [activeProjectId, pendingApprovalsCount, openDiscrepanciesCount]
+    [activeProjectId, isInsideProject, pendingApprovalsCount, openDiscrepanciesCount]
   );
 
   const flatNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
@@ -284,17 +323,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   const isNavActive = (item: NavItem) => {
-    if (item.href === '/') return pathname === '/';
-    if (item.href.includes('/procurement')) return pathname.includes('/procurement');
-    if (item.href.includes('/bim')) return pathname.includes('/bim');
-    if (item.href === '/delay') return pathname === '/delay' || pathname.endsWith('/delay');
-    if (item.href.includes('/gantt')) return pathname.includes('/gantt');
-    if (item.href.includes('/meetings')) return pathname.includes('/meetings');
-    if (item.href === '/reports') return pathname.startsWith('/reports') || pathname.includes('/reports');
-    if (item.href === '/decisions') return pathname.startsWith('/decisions') || pathname.includes('/decisions');
-    if (item.href === '/audit') return pathname.startsWith('/audit') || pathname.includes('/audit');
-    if (item.href === '/teams') return pathname === '/teams' || pathname === '/teams/users' || pathname === '/teams/skills';
-    if (item.href === '/projects') {
+    const baseHref = item.href.split('?')[0];
+    if (baseHref === '/') return pathname === '/';
+    if (baseHref.includes('/procurement')) return pathname.includes('/procurement');
+    if (baseHref.includes('/bim')) return pathname.includes('/bim');
+    if (baseHref === '/delay') return pathname === '/delay' || pathname.endsWith('/delay');
+    if (baseHref.includes('/gantt')) return pathname.includes('/gantt');
+    if (baseHref.includes('/meetings')) return pathname.includes('/meetings');
+    if (baseHref.endsWith('/team')) return pathname.endsWith('/team');
+    if (baseHref === '/reports' || baseHref.endsWith('/reports'))
+      return pathname.startsWith('/reports') || pathname.includes('/reports');
+    if (baseHref === '/decisions' || baseHref.endsWith('/decisions'))
+      return pathname.startsWith('/decisions') || pathname.includes('/decisions');
+    if (baseHref === '/audit' || baseHref.endsWith('/audit'))
+      return pathname.startsWith('/audit') || pathname.includes('/audit');
+    if (baseHref === '/teams')
+      return pathname === '/teams' || pathname === '/teams/users' || pathname === '/teams/skills';
+    if (baseHref === '/projects') {
       return (
         pathname === '/projects' ||
         (pathname.startsWith('/projects/') &&
@@ -305,16 +350,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           !pathname.includes('/reports') &&
           !pathname.includes('/decisions') &&
           !pathname.includes('/audit') &&
+          !pathname.endsWith('/team') &&
           !pathname.endsWith('/delay'))
       );
     }
-    return item.matchPrefix ? pathname.startsWith(item.matchPrefix) : pathname === item.href;
+    return item.matchPrefix ? pathname.startsWith(item.matchPrefix) : pathname === baseHref;
   };
 
   const handleProjectSwitch = (nextProjectId: string) => {
     const match = pathname.match(/^\/projects\/[^/]+(\/.*)?$/);
     if (match) {
       router.push(`/projects/${nextProjectId}${match[1] || ''}`);
+    } else if (pathname === '/approvals') {
+      router.push(`/approvals?projectId=${nextProjectId}`);
     } else {
       router.push(`/projects/${nextProjectId}`);
     }
@@ -624,6 +672,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={handleOpenTour}
+              data-testid="open-tour-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0E7C7B]/30 bg-[#E6F6F3]/70 hover:bg-[#E6F6F3] text-xs font-semibold text-[#0D7A72] transition-colors"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">تور راهنما</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setQuickJumpOpen(true)}
               data-testid="erp-quick-jump-trigger"
               className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors"
@@ -754,6 +812,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Isolated Global Toast */}
         <GlobalToastBanner />
+
+        {/* Step-by-Step Project Setup Tour (with Skip) */}
+        <ProjectSetupTour
+          activeProjectId={activeProjectId}
+          open={tourOpen}
+          onOpen={handleOpenTour}
+          onClose={handleCloseTour}
+        />
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto">

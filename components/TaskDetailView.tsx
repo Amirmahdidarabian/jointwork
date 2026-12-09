@@ -35,16 +35,21 @@ import type {
 export function TaskDetailView({
   projectId,
   existingTask,
+  initialPhaseId,
 }: {
   projectId: string;
   existingTask?: Task;
+  initialPhaseId?: string;
 }) {
   const router = useRouter();
   const { state, getProject, getUser, can, apiFetch, refresh, showToast } = useJointwork();
 
   const project = getProject(projectId);
   const projectPhases = useMemo(
-    () => (state?.phases ?? []).filter((p) => p.projectId === projectId),
+    () =>
+      (state?.phases ?? [])
+        .filter((p) => p.projectId === projectId)
+        .sort((a, b) => a.order - b.order),
     [state?.phases, projectId]
   );
   const projectTasks = useMemo(
@@ -54,7 +59,9 @@ export function TaskDetailView({
 
   const [title, setTitle] = useState(existingTask?.title || '');
   const [description, setDescription] = useState(existingTask?.description || '');
-  const [phaseId, setPhaseId] = useState(existingTask?.phaseId || projectPhases[0]?.id || '');
+  const [phaseId, setPhaseId] = useState(
+    existingTask?.phaseId || initialPhaseId || projectPhases[0]?.id || ''
+  );
   const [discipline, setDiscipline] = useState<DisciplineKey>(
     existingTask?.discipline || 'architecture'
   );
@@ -676,7 +683,18 @@ export function TaskDetailView({
                   <input
                     value={newSubtask}
                     onChange={(e) => setNewSubtask(e.target.value)}
-                    placeholder="افزودن زیرکار جدید..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!newSubtask.trim()) return;
+                        setSubtasks([
+                          ...subtasks,
+                          { id: `st_${Date.now()}`, title: newSubtask.trim(), completed: false },
+                        ]);
+                        setNewSubtask('');
+                      }
+                    }}
+                    placeholder="افزودن زیرکار جدید (Enter برای ثبت)..."
                     className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
                   <button
@@ -689,9 +707,10 @@ export function TaskDetailView({
                       ]);
                       setNewSubtask('');
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200"
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 inline-flex items-center gap-1"
                   >
                     <Plus className="w-4 h-4" />
+                    <span>افزودن</span>
                   </button>
                 </div>
               </div>

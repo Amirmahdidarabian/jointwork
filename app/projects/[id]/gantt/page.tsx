@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { GitCompareArrows, ClipboardCheck } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import {
+  EmptyState,
   GanttTimelineView,
   PageHeader,
   PermissionDenied,
@@ -47,10 +48,12 @@ export default function ProjectGanttPage() {
   const activeDecision = pendingDecisions.find((d) => d.id === previewDecisionId);
 
   const handleQuickProgress = async (taskId: string, progress: number) => {
-    const res = await apiFetch(`/api/tasks/${taskId}`, {
+    const res = await apiFetch('/api/tasks', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        id: taskId,
+        projectId,
         progress,
         status: progress >= 100 ? 'completed' : progress > 0 ? 'in_progress' : 'not_started',
       }),
@@ -71,7 +74,7 @@ export default function ProjectGanttPage() {
         subtitle={`برنامه زمان‌بندی مهندسی با مسیر بحرانی (CPM)، روابط پیش‌نیازی، خط مبنا و تقویم جلالی (نسخه ${toPersianDigits(project.scheduleVersion)})`}
         actions={
           <Link
-            href="/approvals"
+            href={`/approvals?projectId=${projectId}`}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-medium hover:bg-[#0A6261]"
           >
             <ClipboardCheck className="w-4 h-4" />
@@ -134,7 +137,7 @@ export default function ProjectGanttPage() {
             {toPersianDigits(activeDecision.lastPreview.affectedTasks.length)} فعالیت تحت تأثیر قرار می‌گیرند.
           </div>
           <Link
-            href={`/approvals?decisionId=${activeDecision.id}`}
+            href={`/approvals?projectId=${projectId}&decisionId=${activeDecision.id}`}
             className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0 hover:bg-amber-800"
           >
             بررسی و تصمیم‌گیری
@@ -142,16 +145,31 @@ export default function ProjectGanttPage() {
         </div>
       )}
 
-      <GanttTimelineView
-        tasks={tasks}
-        phases={phases}
-        users={state.users}
-        usersMap={usersMap}
-        conflicts={state.scheduleConflictsByProject[projectId] ?? []}
-        showBaseline={showBaseline}
-        preview={activeDecision?.lastPreview ?? null}
-        onUpdateTaskProgress={handleQuickProgress}
-      />
+      {tasks.length === 0 ? (
+        <EmptyState
+          title={`هنوز فعالیتی در برنامه زمان‌بندی «${project.title}» ثبت نشده است`}
+          description="ابتدا در بخش فازها و کارها، فعالیت‌ها و زیرکارهای این پروژه را تعریف کنید تا نمودار گانت و مسیر بحرانی به‌صورت خودکار ترسیم شود."
+          action={
+            <Link
+              href={`/projects/${projectId}/tasks`}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs font-semibold hover:bg-[#0A6261]"
+            >
+              مدیریت فازها و ثبت اولین فعالیت
+            </Link>
+          }
+        />
+      ) : (
+        <GanttTimelineView
+          tasks={tasks}
+          phases={phases}
+          users={state.users}
+          usersMap={usersMap}
+          conflicts={state.scheduleConflictsByProject[projectId] ?? []}
+          showBaseline={showBaseline}
+          preview={activeDecision?.lastPreview ?? null}
+          onUpdateTaskProgress={handleQuickProgress}
+        />
+      )}
     </div>
   );
 }

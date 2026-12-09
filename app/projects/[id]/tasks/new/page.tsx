@@ -1,11 +1,21 @@
 'use client';
 
-import React from 'react';
-import { useParams } from 'next/navigation';
+import React, { Suspense } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
 import { TaskDetailView } from '@/components/TaskDetailView';
 
-export default function NewProjectTaskPage() {
+function NewProjectTaskContent() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const projectId = String(params?.id || '');
-  return <TaskDetailView projectId={projectId} />;
+  const initialPhaseId = searchParams.get('phaseId') || undefined;
+  return <TaskDetailView projectId={projectId} initialPhaseId={initialPhaseId} />;
+}
+
+export default function NewProjectTaskPage() {
+  return (
+    <Suspense fallback={null}>
+      <NewProjectTaskContent />
+    </Suspense>
+  );
 }

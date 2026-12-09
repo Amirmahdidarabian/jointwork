@@ -3,7 +3,8 @@ import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
 import { addWorkdays } from '@/lib/jalali';
 import { createDefaultRolePermissions, getAccessibleProjects } from '@/lib/rbac';
-import type { Project, ProjectStatus } from '@/lib/types';
+import { STANDARD_LIFECYCLE_PHASES } from '@/lib/constructionRag';
+import type { Project, ProjectRole, ProjectStatus } from '@/lib/types';
 
 export async function GET(req: NextRequest) {
   const auth = requireAuth(req);
@@ -27,6 +28,7 @@ export async function POST(req: NextRequest) {
     managerId?: string;
     description?: string;
     status?: ProjectStatus;
+    initialMembers?: Array<{ userId: string; projectRole?: ProjectRole }>;
   };
 
   if (!body.title || body.title.trim().length < 2) {
@@ -78,7 +80,9 @@ export async function POST(req: NextRequest) {
       teamId: archTeamId,
       projectRole: 'project_manager',
     });
+    const assignedIds = new Set<string>([managerId]);
     if (managerId !== auth.user.id) {
+      assignedIds.add(auth.user.id);
       db.memberships.push({
         id: `mem_${Date.now()}_creator`,
         projectId: id,
@@ -88,11 +92,34 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    db.phases.push(
-      { id: `ph_${id}_1`, projectId: id, title: 'فاز ۱ — طراحی و نقشه‌های اجرایی', order: 1 },
-      { id: `ph_${id}_2`, projectId: id, title: 'فاز ۲ — اسکلت و سفت‌کاری', order: 2 },
-      { id: `ph_${id}_3`, projectId: id, title: 'فاز ۳ — تأسیسات و نازک‌کاری', order: 3 }
-    );
+    if (Array.isArray(body.initialMembers)) {
+      const projectTeams = db.teams.filter((t) => t.projectId === id);
+      body.initialMembers.forEach((m, idx) => {
+        if (!m?.userId || assignedIds.has(m.userId)) return;
+        const userObj = db.users.find((u) => u.id === m.userId);
+        if (!userObj) return;
+        assignedIds.add(m.userId);
+        const matchingTeam =
+          projectTeams.find((t) => t.discipline === userObj.primaryDiscipline)?.id || archTeamId;
+        db.memberships.push({
+          id: `mem_${Date.now()}_init_${idx}`,
+          projectId: id,
+          userId: m.userId,
+          teamId: matchingTeam,
+          projectRole: m.projectRole || 'team_member',
+        });
+      });
+    }
+
+    for (const std of STANDARD_LIFECYCLE_PHASES) {
+      db.phases.push({
+        id: `ph_${id}_${std.stageKey}`,
+        projectId: id,
+        title: std.title,
+        order: std.order,
+        stageKey: std.stageKey,
+      });
+    }
 
     db.folders.push(
       { id: `fld_${id}_plans`, projectId: id, name: 'نقشه‌های معماری و اجرایی' },
@@ -107,7 +134,7 @@ export async function POST(req: NextRequest) {
       subtitle: 'هماهنگی تیم پروژه',
       avatarInitials: project.title.slice(0, 2),
       avatarBg: '#0E7C7B',
-      participantIds: Array.from(new Set([managerId, auth.user.id])),
+      participantIds: Array.from(assignedIds),
     });
 
     db.auditEvents.unshift({
