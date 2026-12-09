@@ -433,7 +433,7 @@ export async function POST(req: NextRequest) {
         const rec = {
           id: `srev_${Date.now()}`,
           userId: targetUser.id,
-          projectId: body.projectId || 'prj_aftab',
+          projectId: body.projectId || '',
           discipline: body.discipline as 'architecture' | 'civil' | 'electrical' | 'mep',
           criterionId: crit.id,
           criterionLabel: crit.label,

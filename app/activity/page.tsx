@@ -48,7 +48,7 @@ export default function UserActivityHistoryPage() {
   const [sourceFilter, setSourceFilter] = useState('all');
 
   // Report unverified outage form
-  const [outageProjectId, setOutageProjectId] = useState('prj_aftab');
+  const [outageProjectId, setOutageProjectId] = useState('');
   const [outageLabel, setOutageLabel] = useState('گزارش قطعی اینترنت کارگاه / منزل');
   const [outageDetail, setOutageDetail] = useState('');
   const [busy, setBusy] = useState(false);

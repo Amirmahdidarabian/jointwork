@@ -124,7 +124,7 @@ let duplicateElementSeq = 1;
 
 export default function ProjectBimPage() {
   const params = useParams<{ id: string }>();
-  const projectId = params?.id || 'prj_aftab';
+  const projectId = params?.id || '';
   const { state, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
   const [activeTab, setActiveTab] = useState<'viewer' | 'compare' | 'rates' | 'estimate'>('viewer');

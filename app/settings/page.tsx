@@ -12,6 +12,8 @@ import {
   Server,
   Save,
   Play,
+  Lock,
+  LogOut,
 } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { PageHeader, ErrorBanner } from '@/components/ui/JointworkPrimitives';
@@ -85,7 +87,12 @@ function formatBytesGB(bytes?: number): string {
 }
 
 export default function SettingsPage() {
-  const { state, apiFetch, updateAppearance, refresh, showToast } = useJointwork();
+  const { state, apiFetch, updateAppearance, refresh, logout, showToast } = useJointwork();
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [savingPw, setSavingPw] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
 
   const [probe, setProbe] = useState<OllamaProbeState | null>(null);
   const [probing, setProbing] = useState(false);
@@ -221,6 +228,37 @@ export default function SettingsPage() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError(null);
+    if (!currentPassword || newPassword.length < 8) {
+      setPwError('رمز عبور جدید باید حداقل ۸ کاراکتر باشد.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwError('رمز عبور جدید و تکرار آن یکسان نیستند.');
+      return;
+    }
+    setSavingPw(true);
+    try {
+      const res = await apiFetch('/api/auth/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'خطا در تغییر رمز عبور');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      showToast('رمز عبور حساب شما با موفقیت تغییر یافت.');
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : 'خطا در تغییر رمز عبور');
+    } finally {
+      setSavingPw(false);
+    }
+  };
+
   if (!state) return null;
 
   const prefs = state.myPreferences || {
@@ -238,6 +276,95 @@ export default function SettingsPage() {
       />
 
       {pageError && <ErrorBanner message={pageError} />}
+
+      {/* SECTION 0: ACCOUNT & PASSWORD SECURITY */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-[#E6F6F3] text-[#0E7C7B] flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[#0F2537]">حساب کاربری و امنیت رمز عبور</h2>
+              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1 flex-wrap">
+                <span>کاربر فعال:</span>
+                <strong className="text-[#0F2537]">{state.currentUser.fullName}</strong>
+                {state.currentUser.username && (
+                  <span dir="ltr" className="inline-block">
+                    (@{state.currentUser.username})
+                  </span>
+                )}
+                <span>·</span>
+                <span>{state.currentUser.jobTitle}</span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>خروج از حساب کاربری</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div className="space-y-1">
+            <label htmlFor="pw-current" className="block text-xs font-bold text-slate-700">
+              رمز عبور فعلی
+            </label>
+            <input
+              id="pw-current"
+              type="password"
+              dir="ltr"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#0E7C7B] text-left"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="pw-new" className="block text-xs font-bold text-slate-700">
+              رمز عبور جدید (حداقل ۸ کاراکتر)
+            </label>
+            <input
+              id="pw-new"
+              type="password"
+              dir="ltr"
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#0E7C7B] text-left"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="pw-confirm" className="block text-xs font-bold text-slate-700">
+              تکرار رمز عبور جدید
+            </label>
+            <input
+              id="pw-confirm"
+              type="password"
+              dir="ltr"
+              minLength={8}
+              value={confirmNewPassword}
+              onChange={(e) => setConfirmNewPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#0E7C7B] text-left"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={savingPw}
+            className="px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0A6261] disabled:opacity-60 h-[38px]"
+          >
+            {savingPw ? 'در حال ذخیره...' : 'تغییر رمز عبور'}
+          </button>
+        </form>
+        {pwError && <p className="text-xs font-semibold text-rose-700">{pwError}</p>}
+      </section>
 
       {/* SECTION 1: LOCAL OLLAMA DISCOVERY & MODEL SELECTION */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
@@ -634,7 +761,7 @@ export default function SettingsPage() {
               <span>پیش‌نمایش زنده فونت و رنگ</span>
             </div>
             <h3 className="text-lg font-bold text-[#0F2537]">
-              گزارش پیشرفت اجرای اسکلت و نما — مجتمع آفتاب
+              گزارش پیشرفت اجرای اسکلت و نما — پروژه ساختمانی نمونه
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               تغییر اندازه فونت و سبک طراحی بلافاصله روی تیترها، جداول متره، نمودار گانت و فرم‌های کنترل خرید اعمال می‌شود و در مراجعات بعدی حساب شما حفظ خواهد شد.

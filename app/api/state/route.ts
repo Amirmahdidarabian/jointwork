@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth } from '@/lib/auth';
+import { requireAuth, sanitizeUser } from '@/lib/auth';
 import {
   getAccessibleProjects,
   getEligibleReportRecipients,
@@ -46,8 +46,12 @@ export async function GET(req: NextRequest) {
   }
 
   const memberships = db.memberships.filter((m) => projectIds.has(m.projectId));
-  const memberUserIds = new Set<string>([user.id, ...memberships.map((m) => m.userId)]);
-  const users = db.users.filter((u) => memberUserIds.has(u.id));
+  const memberUserIds = new Set<string>([
+    user.id,
+    ...memberships.map((m) => m.userId),
+    ...db.users.filter((u) => u.createdByUserId === user.id).map((u) => u.id),
+  ]);
+  const users = db.users.filter((u) => memberUserIds.has(u.id)).map(sanitizeUser);
 
   const employeePerformanceByUser: Record<string, ReturnType<typeof computeEmployeePerformance>> = {};
   for (const u of users) {
@@ -57,8 +61,7 @@ export async function GET(req: NextRequest) {
   const canViewAnyActivity = activityLogProjectIds.size > 0;
   const activityEvents = db.activityEvents.filter((ev) => {
     if (ev.userId === user.id) return true;
-    if (!canViewAnyActivity) return false;
-    if (!ev.projectId) return true;
+    if (!canViewAnyActivity || !ev.projectId) return false;
     return activityLogProjectIds.has(ev.projectId);
   });
 
@@ -82,7 +85,7 @@ export async function GET(req: NextRequest) {
   };
 
   return NextResponse.json({
-    currentUser: user,
+    currentUser: sanitizeUser(user),
     myRoles,
     myPreferences,
     aiSettings,

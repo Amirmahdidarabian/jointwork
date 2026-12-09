@@ -27,7 +27,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
   const [startDate, setStartDate] = useState(existing?.startDate || '2026-12-06');
   const [targetDurationDays, setTargetDurationDays] = useState(existing?.targetDurationDays || 120);
   const [managerId, setManagerId] = useState(
-    existing?.managerId || state?.currentUser.id || 'usr_amir'
+    existing?.managerId || state?.currentUser.id || ''
   );
   const [status, setStatus] = useState<ProjectStatus>(existing?.status || 'active');
   const [description, setDescription] = useState(existing?.description || '');

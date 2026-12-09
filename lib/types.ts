@@ -52,6 +52,8 @@ export type DecisionImpactType = 'schedule' | 'design' | 'coordination' | 'cost'
 
 export interface User {
   id: string;
+  username?: string;
+  passwordHash?: string; // Server-only scrypt hash; never returned to clients
   fullName: string;
   email: string;
   phone: string;
@@ -61,6 +63,8 @@ export interface User {
   avatarColor: string;
   weeklyCapacityHours: number;
   isFinanceReviewer?: boolean;
+  createdByUserId?: string;
+  createdAt?: string;
 }
 
 export interface Project {

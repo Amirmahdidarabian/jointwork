@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Plus, Search, ShoppingCart, Box, GanttChartSquare } from 'lucide-react';
+import { Plus, Search, ShoppingCart, Box, GanttChartSquare, Trash2 } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import {
   EmptyState,
@@ -13,9 +13,11 @@ import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 import type { ProjectStatus } from '@/lib/types';
 
 export default function ProjectsListPage() {
-  const { state, getUser } = useJointwork();
+  const { state, getUser, can, apiFetch, refresh, showToast } = useJointwork();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const projects = useMemo(() => {
     if (!state) return [];
@@ -36,6 +38,24 @@ export default function ProjectsListPage() {
   }, [state, query, statusFilter]);
 
   if (!state) return null;
+
+  const handleDeleteProject = async (projectId: string, title: string) => {
+    setDeletingId(projectId);
+    try {
+      const res = await apiFetch(`/api/projects?id=${encodeURIComponent(projectId)}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'خطا در حذف پروژه');
+      setConfirmDeleteId(null);
+      await refresh();
+      showToast(`پروژه «${title}» با موفقیت حذف شد.`, 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'خطا در حذف پروژه', 'error');
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -82,8 +102,25 @@ export default function ProjectsListPage() {
 
       {projects.length === 0 ? (
         <EmptyState
-          title="پروژه‌ای با این فیلتر یافت نشد"
-          description="فیلتر جستجو را تغییر دهید یا پروژه جدیدی ثبت کنید."
+          title={
+            state.projects.length === 0
+              ? 'هنوز پروژه‌ای در پنل شما ثبت نشده است'
+              : 'پروژه‌ای با این فیلتر یافت نشد'
+          }
+          description={
+            state.projects.length === 0
+              ? 'برای شروع کار، اولین پروژه ساختمانی خود را تعریف کنید.'
+              : 'فیلتر جستجو را تغییر دهید یا پروژه جدیدی ثبت کنید.'
+          }
+          action={
+            <Link
+              href="/projects/new"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-semibold hover:bg-[#0A6261]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>ایجاد پروژه جدید</span>
+            </Link>
+          }
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -97,6 +134,7 @@ export default function ProjectsListPage() {
             const openDisc = state.procurementDiscrepancies.filter(
               (d) => d.projectId === p.id && d.status !== 'resolved'
             ).length;
+            const canDelete = can(p.id, 'manage_roles');
 
             return (
               <div
@@ -114,8 +152,45 @@ export default function ProjectsListPage() {
                       </Link>
                       <div className="text-xs text-slate-500 mt-0.5">{p.projectType}</div>
                     </div>
-                    <ProjectStatusLabel status={p.status} />
+                    <div className="flex items-center gap-1.5">
+                      <ProjectStatusLabel status={p.status} />
+                      {canDelete && confirmDeleteId !== p.id && (
+                        <button
+                          type="button"
+                          aria-label={`حذف پروژه ${p.title}`}
+                          onClick={() => setConfirmDeleteId(p.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {confirmDeleteId === p.id && (
+                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-rose-800">
+                        آیا از حذف کامل پروژه «{p.title}» مطمئن هستید؟
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={deletingId === p.id}
+                          onClick={() => void handleDeleteProject(p.id, p.title)}
+                          className="px-2.5 py-1 rounded-md bg-rose-600 text-white font-semibold hover:bg-rose-700 disabled:opacity-60"
+                        >
+                          {deletingId === p.id ? 'در حال حذف...' : 'بله، حذف شود'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-50"
+                        >
+                          انصراف
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
                     {p.description || '—'}

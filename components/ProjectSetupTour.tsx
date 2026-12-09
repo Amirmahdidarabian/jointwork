@@ -194,7 +194,7 @@ export function ProjectSetupTour({
   const progressPct = Math.round(((stepIndex + 1) / totalSteps) * 100);
 
   const handleGoToStepPage = () => {
-    const target = currentStep.getHref(activeProjectId || 'prj_aftab');
+    const target = activeProjectId ? currentStep.getHref(activeProjectId) : '/projects/new';
     setDocked(true);
     router.push(target);
   };

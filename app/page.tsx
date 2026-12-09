@@ -28,7 +28,7 @@ import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 export default function ManagerDashboardPage() {
   const { state, getUser, getProject } = useJointwork();
 
-  const primaryProjectId = state?.projects[0]?.id || 'prj_aftab';
+  const primaryProjectId = state?.projects[0]?.id || '';
 
   const activeProjects = useMemo(
     () => state?.projects.filter((p) => p.status === 'active') ?? [],
@@ -119,27 +119,108 @@ export default function ManagerDashboardPage() {
 
   const awaitingReviewCount = pendingDecisions.length + pendingReports.length;
 
+  // Fresh user panel with zero projects yet: clean onboarding CTA
+  if (state.projects.length === 0) {
+    return (
+      <div className="space-y-6" data-testid="empty-dashboard">
+        <PageHeader
+          title={`خوش آمدید، ${state.currentUser.fullName}`}
+          subtitle="پنل اختصاصی مدیریت پروژه و ERP ساختمانی شما آماده شروع است"
+          actions={
+            <Link
+              href="/projects/new"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-medium hover:bg-[#0A6261]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>ایجاد اولین پروژه</span>
+            </Link>
+          }
+        />
+
+        <section className="bg-white border border-slate-200 rounded-2xl p-7 sm:p-10 text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-[#E6F6F3] text-[#0E7C7B] flex items-center justify-center mx-auto">
+            <FolderKanban className="w-7 h-7" />
+          </div>
+          <div className="max-w-xl mx-auto space-y-2">
+            <h2 className="text-lg sm:text-xl font-extrabold text-[#0F2537]">
+              هنوز هیچ پروژه‌ای در پنل شما ثبت نشده است
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              با ساخت اولین پروژه، فازهای استاندارد (فاز ۰ مطالعات، فاز ۱ کانسپت، فاز ۲ نقشه‌های اجرایی و بخش اجرا) به‌طور خودکار آماده می‌شوند و می‌توانید با دکمه <strong className="text-[#0E7C7B]">AI Suggest</strong> تسک‌ها و نمودار گانت را بسازید.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              href="/projects/new"
+              data-testid="empty-dashboard-create-project"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0E7C7B] text-white text-sm font-bold hover:bg-[#0A6261] shadow-sm transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>ایجاد اولین پروژه ساختمانی</span>
+            </Link>
+            <Link
+              href="/teams/users"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              <span>افزودن همکاران به بانک افراد</span>
+            </Link>
+            <Link
+              href="/settings"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              <span>تنظیم هوش مصنوعی لوکال و ظاهر</span>
+            </Link>
+          </div>
+        </section>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
+            <div className="text-xs font-bold text-[#0E7C7B]">گام ۱ · تعریف پروژه و تیم</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              عنوان، نوع کاربری و محدوده پروژه را ثبت کنید و اعضای تیم را از بانک افراد به پروژه اضافه کنید.
+            </p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
+            <div className="text-xs font-bold text-[#0E7C7B]">گام ۲ · فازبندی و AI Suggest</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              برای فازهای ۰، ۱، ۲ و بخش اجرا، فعالیت‌های استاندارد را با هوش مصنوعی یا الگوهای RAG بسازید و ویرایش کنید.
+            </p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
+            <div className="text-xs font-bold text-[#0E7C7B]">گام ۳ · گانت، BIM و تدارکات</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              مسیر بحرانی زمان‌بندی را در گانت پایش کنید، مدل IFC را در نمایشگر BIM بررسی کنید و فاکتورهای خرید را کنترل نمایید.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const projectLink = (subPath: string) =>
+    primaryProjectId ? `/projects/${primaryProjectId}${subPath}` : '/projects/new';
+
   const erpSteps: ErpProcessStep[] = [
     {
       id: 'bim',
       label: '۱. مدل BIM و متره',
       subtitle: `${toPersianDigits(state.bimVersions.length)} نسخه IFC`,
       status: state.bimVersions.length > 0 ? 'completed' : 'current',
-      href: `/projects/${primaryProjectId}/bim`,
+      href: projectLink('/bim'),
     },
     {
       id: 'gantt',
       label: '۲. زمان‌بندی گانت',
       subtitle: allConflicts.length > 0 ? `${toPersianDigits(allConflicts.length)} تداخل فعال` : 'مسیر بحرانی فعال',
       status: allConflicts.length > 0 ? 'current' : 'completed',
-      href: `/projects/${primaryProjectId}/gantt`,
+      href: projectLink('/gantt'),
     },
     {
       id: 'procurement',
       label: '۳. خرید، انبار و فاکتور',
       subtitle: `${toPersianDigits(openDiscrepancies.length)} مغایرت باز`,
       status: openDiscrepancies.length > 0 ? 'current' : 'completed',
-      href: `/projects/${primaryProjectId}/procurement`,
+      href: projectLink('/procurement'),
     },
     {
       id: 'approvals',
@@ -155,7 +236,7 @@ export default function ManagerDashboardPage() {
       ? {
           label: 'رفع تداخل زمان‌بندی',
           description: 'گام فوری: یک قید تاریخ قفل‌شده در برنامه زمان‌بندی نیازمند بررسی تأخیر است.',
-          href: `/projects/${primaryProjectId}/gantt`,
+          href: projectLink('/gantt'),
         }
       : awaitingReviewCount > 0
         ? {
@@ -166,7 +247,7 @@ export default function ManagerDashboardPage() {
         : {
             label: 'کنترل خرید و مصالح',
             description: 'وضعیت زمان‌بندی پایدار است؛ می‌توانید تدارکات و فاکتورها را بررسی کنید.',
-            href: `/projects/${primaryProjectId}/procurement`,
+            href: projectLink('/procurement'),
           };
 
   return (
@@ -436,22 +517,28 @@ export default function ManagerDashboardPage() {
               </Link>
             </div>
             <div className="divide-y divide-slate-100">
-              {state.decisions.slice(0, 4).map((d) => (
-                <Link
-                  key={d.id}
-                  href={`/approvals?decisionId=${d.id}`}
-                  className="block px-5 py-3.5 hover:bg-slate-50 transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#0E7C7B]">{d.code}</span>
-                    <DecisionStatusLabel status={d.status} />
-                  </div>
-                  <div className="text-xs sm:text-sm font-bold text-[#0F2537] mt-1">{d.title}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {getProject(d.projectId)?.title} · {d.proposedEffectLabel}
-                  </div>
-                </Link>
-              ))}
+              {state.decisions.length === 0 ? (
+                <div className="px-5 py-5 text-xs text-slate-500">
+                  هنوز تصمیم یا درخواست تغییری ثبت نشده است.
+                </div>
+              ) : (
+                state.decisions.slice(0, 4).map((d) => (
+                  <Link
+                    key={d.id}
+                    href={`/approvals?decisionId=${d.id}`}
+                    className="block px-5 py-3.5 hover:bg-slate-50 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0E7C7B]">{d.code}</span>
+                      <DecisionStatusLabel status={d.status} />
+                    </div>
+                    <div className="text-xs sm:text-sm font-bold text-[#0F2537] mt-1">{d.title}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {getProject(d.projectId)?.title} · {d.proposedEffectLabel}
+                    </div>
+                  </Link>
+                ))
+              )}
             </div>
           </section>
 
@@ -463,29 +550,35 @@ export default function ManagerDashboardPage() {
               </Link>
             </div>
             <div className="divide-y divide-slate-100">
-              {openTasks.slice(0, 5).map((t) => (
-                <Link
-                  key={t.id}
-                  href={`/projects/${t.projectId}/tasks/${t.id}`}
-                  className="block px-5 py-3 hover:bg-slate-50 transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#0F2537] truncate flex items-center gap-1.5">
-                      {t.lockType && t.lockType !== 'none' && (
-                        <Lock className="w-3 h-3 text-amber-600 shrink-0" />
-                      )}
-                      <span className="truncate">{t.title}</span>
-                    </span>
-                    <TaskStatusLabel status={t.status} />
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
-                    <span>
-                      {getProject(t.projectId)?.title} · {getUser(t.assigneeId)?.fullName || 'بدون مسئول'}
-                    </span>
-                    <span className="tabular-nums">{formatJalaliShort(t.endDate)}</span>
-                  </div>
-                </Link>
-              ))}
+              {openTasks.length === 0 ? (
+                <div className="px-5 py-5 text-xs text-slate-500">
+                  هنوز فعالیتی ثبت نشده است؛ از بخش کارهای پروژه یا دکمه AI Suggest شروع کنید.
+                </div>
+              ) : (
+                openTasks.slice(0, 5).map((t) => (
+                  <Link
+                    key={t.id}
+                    href={`/projects/${t.projectId}/tasks/${t.id}`}
+                    className="block px-5 py-3 hover:bg-slate-50 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0F2537] truncate flex items-center gap-1.5">
+                        {t.lockType && t.lockType !== 'none' && (
+                          <Lock className="w-3 h-3 text-amber-600 shrink-0" />
+                        )}
+                        <span className="truncate">{t.title}</span>
+                      </span>
+                      <TaskStatusLabel status={t.status} />
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
+                      <span>
+                        {getProject(t.projectId)?.title} · {getUser(t.assigneeId)?.fullName || 'بدون مسئول'}
+                      </span>
+                      <span className="tabular-nums">{formatJalaliShort(t.endDate)}</span>
+                    </div>
+                  </Link>
+                ))
+              )}
             </div>
           </section>
         </div>

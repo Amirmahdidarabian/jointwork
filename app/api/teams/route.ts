@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireProjectAccess } from '@/lib/auth';
+import { requireAuth, requireProjectAccess, sanitizeUser } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
 import { computeOverallSkillScore } from '@/lib/recommendations';
 import { createDefaultRolePermissions, PROJECT_ROLE_LABELS } from '@/lib/rbac';
@@ -50,11 +50,18 @@ export async function POST(req: NextRequest) {
     decision?: 'approved' | 'edited' | 'rejected';
   };
 
-  const projectId = body.projectId || 'prj_aftab';
+  const projectId = (body.projectId || '').trim();
   const requiredPerm: PermissionKey =
     body.action === 'update_role_permissions' ? 'manage_roles' : 'manage_members';
 
-  const access = requireProjectAccess(req, projectId, requiredPerm);
+  // Allow adding/editing people-bank contacts even before creating a first project
+  const access =
+    !projectId && body.action === 'upsert_user'
+      ? requireAuth(req)
+      : projectId
+        ? requireProjectAccess(req, projectId, requiredPerm)
+        : { errorStatus: 400, errorMessage: 'شناسه پروژه الزامی است.' };
+
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
@@ -68,6 +75,14 @@ export async function POST(req: NextRequest) {
     const result = await mutateDatabase((db) => {
       let user = body.userId ? db.users.find((u) => u.id === body.userId) : undefined;
       if (user) {
+        const canEditTarget =
+          user.id === access.user.id ||
+          user.createdByUserId === access.user.id ||
+          (projectId &&
+            db.memberships.some((m) => m.projectId === projectId && m.userId === user!.id));
+        if (!canEditTarget) {
+          return null;
+        }
         user.fullName = body.fullName!.trim();
         user.jobTitle = body.jobTitle!.trim();
         if (body.email?.trim()) user.email = body.email.trim();
@@ -87,19 +102,21 @@ export async function POST(req: NextRequest) {
           id: `usr_${Date.now()}`,
           fullName: body.fullName!.trim(),
           jobTitle: body.jobTitle!.trim(),
-          email: body.email?.trim() || `user${Date.now()}@jointwork.ir`,
+          email: body.email?.trim() || `user${Date.now()}@jointwork.local`,
           phone: body.phone?.trim() || '',
           avatarInitials: initials || 'ک',
           avatarColor: '#0E7C7B',
           primaryDiscipline: body.primaryDiscipline || 'architecture',
           weeklyCapacityHours: Math.max(8, Math.min(80, Number(body.weeklyCapacityHours) || 40)),
+          createdByUserId: access.user.id,
+          createdAt: now,
         };
         db.users.push(created);
         user = created;
       }
 
       const activeUser = user;
-      if (body.projectRole) {
+      if (projectId && body.projectRole) {
         const defaultTeam =
           body.teamId ||
           db.teams.find((t) => t.projectId === projectId && t.discipline === activeUser.primaryDiscipline)?.id ||
@@ -127,8 +144,11 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      return activeUser;
+      return sanitizeUser(activeUser);
     });
+    if (!result) {
+      return NextResponse.json({ error: 'شما مجوز ویرایش این کاربر را ندارید.' }, { status: 403 });
+    }
     return NextResponse.json({ user: result });
   }
 

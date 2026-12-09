@@ -215,3 +215,62 @@ export async function PATCH(req: NextRequest) {
   }
   return NextResponse.json({ project: updated });
 }
+
+export async function DELETE(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  let projectId = searchParams.get('id') || '';
+  if (!projectId) {
+    const body = (await req.json().catch(() => ({}))) as { id?: string };
+    projectId = body.id || '';
+  }
+  if (!projectId) {
+    return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
+  }
+
+  const access = requireProjectAccess(req, projectId, 'manage_roles');
+  if ('errorStatus' in access) {
+    return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+  }
+
+  const deleted = await mutateDatabase((db) => {
+    const idx = db.projects.findIndex((p) => p.id === projectId);
+    if (idx === -1) return null;
+    const [removed] = db.projects.splice(idx, 1);
+
+    db.teams = db.teams.filter((t) => t.projectId !== projectId);
+    db.memberships = db.memberships.filter((m) => m.projectId !== projectId);
+    db.rolePermissions = db.rolePermissions.filter((rp) => rp.projectId !== projectId);
+    db.scoreRevisions = db.scoreRevisions.filter((sr) => sr.projectId !== projectId);
+    db.phases = db.phases.filter((ph) => ph.projectId !== projectId);
+    db.tasks = db.tasks.filter((t) => t.projectId !== projectId);
+    db.meetings = db.meetings.filter((m) => m.projectId !== projectId);
+    db.chatChannels = db.chatChannels.filter((c) => c.projectId !== projectId);
+    db.chatMessages = db.chatMessages.filter((m) => m.projectId !== projectId);
+    db.reports = db.reports.filter((r) => r.projectId !== projectId);
+    db.decisions = db.decisions.filter((d) => d.projectId !== projectId);
+    db.folders = db.folders.filter((f) => f.projectId !== projectId);
+    db.files = db.files.filter((f) => f.projectId !== projectId);
+    db.notifications = db.notifications.filter((n) => n.projectId !== projectId);
+    db.auditEvents = db.auditEvents.filter((a) => a.projectId !== projectId);
+    db.purchases = db.purchases.filter((p) => p.projectId !== projectId);
+    db.purchaseInvoices = db.purchaseInvoices.filter((i) => i.projectId !== projectId);
+    db.materialUsages = db.materialUsages.filter((u) => u.projectId !== projectId);
+    db.procurementDiscrepancies = db.procurementDiscrepancies.filter((d) => d.projectId !== projectId);
+    db.bimVersions = db.bimVersions.filter((b) => b.projectId !== projectId);
+    db.rateCatalogs = db.rateCatalogs.filter((c) => c.projectId !== projectId);
+    db.bimMappings = db.bimMappings.filter((m) => m.projectId !== projectId);
+    db.costEstimates = db.costEstimates.filter((e) => e.projectId !== projectId);
+    db.delayInvestigations = db.delayInvestigations.filter((d) => d.projectId !== projectId);
+    db.activityEvents = db.activityEvents.filter((e) => e.projectId !== projectId);
+    if (db.bimLibraries) delete db.bimLibraries[projectId];
+    if (db.bimCoordinateSystems) delete db.bimCoordinateSystems[projectId];
+
+    return removed;
+  });
+
+  if (!deleted) {
+    return NextResponse.json({ error: 'پروژه یافت نشد.' }, { status: 404 });
+  }
+  return NextResponse.json({ ok: true, deletedId: deleted.id });
+}
+

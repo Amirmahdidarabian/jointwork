@@ -31,11 +31,12 @@ import {
   CornerDownLeft,
   Compass,
   UserCheck,
+  LogOut,
 } from 'lucide-react';
 import { useJointwork, useJointworkToast } from './JointworkProvider';
+import { AuthScreen } from './AuthScreen';
 import { ProjectSetupTour } from './ProjectSetupTour';
 import { toPersianDigits } from '@/lib/jalali';
-import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
 
 interface NavItem {
   href: string;
@@ -146,7 +147,7 @@ function getBreadcrumbs(
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
   const router = useRouter();
-  const { state, accounts, loading, error, refresh, switchAccount } = useJointwork();
+  const { state, authStatus, loading, error, refresh, logout } = useJointwork();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
@@ -185,7 +186,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (m && m[1] !== 'new' && state?.projects.some((p) => p.id === m[1])) {
       return m[1];
     }
-    return state?.projects[0]?.id || 'prj_aftab';
+    return state?.projects[0]?.id || '';
   }, [pathname, state?.projects]);
 
   const pendingApprovalsCount = useMemo(() => {
@@ -207,6 +208,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [state, activeProjectId]
   );
 
+  const projectHref = useCallback(
+    (subPath: string, fallback = '/projects/new') =>
+      activeProjectId ? `/projects/${activeProjectId}${subPath}` : fallback,
+    [activeProjectId]
+  );
+
   const navGroups: NavGroup[] = useMemo(
     () => [
       {
@@ -216,7 +223,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           { href: '/', label: 'داشبورد مدیر', icon: LayoutDashboard },
           { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
           {
-            href: isInsideProject ? `/approvals?projectId=${activeProjectId}` : '/approvals',
+            href: isInsideProject && activeProjectId ? `/approvals?projectId=${activeProjectId}` : '/approvals',
             label: 'بررسی و تأیید',
             icon: ClipboardCheck,
             matchPrefix: '/approvals',
@@ -230,13 +237,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         items: [
           { href: '/projects', label: 'پروژه‌ها', icon: FolderKanban, matchPrefix: '/projects' },
           {
-            href: `/projects/${activeProjectId}/gantt`,
+            href: projectHref('/gantt'),
             label: 'نمودار گانت',
             icon: GanttChartSquare,
             matchPrefix: '/gantt',
           },
           {
-            href: `/projects/${activeProjectId}/bim`,
+            href: projectHref('/bim'),
             label: 'نمایشگر BIM',
             icon: Cuboid,
           },
@@ -248,13 +255,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         title: 'تدارکات و کنترل هزینه',
         items: [
           {
-            href: `/projects/${activeProjectId}/procurement`,
+            href: projectHref('/procurement'),
             label: 'خرید، انبار و فاکتور',
             icon: ShoppingCart,
             badgeCount: openDiscrepanciesCount,
           },
           {
-            href: isInsideProject ? `/projects/${activeProjectId}/decisions` : '/decisions',
+            href: isInsideProject && activeProjectId ? `/projects/${activeProjectId}/decisions` : '/decisions',
             label: 'تصمیم‌ها و تغییرات',
             icon: GitBranch,
             matchPrefix: '/decisions',
@@ -266,26 +273,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         title: 'هماهنگی و حاکمیت',
         items: [
           {
-            href: `/projects/${activeProjectId}/team`,
+            href: projectHref('/team', '/teams'),
             label: 'تیم و اعضای پروژه',
             icon: UserCheck,
           },
           { href: '/teams', label: 'بانک افراد سازمان', icon: Users, matchPrefix: '/teams' },
           {
-            href: `/projects/${activeProjectId}/meetings`,
+            href: projectHref('/meetings', '/projects'),
             label: 'جلسات و مکالمات',
             icon: Mic,
             matchPrefix: '/meetings',
           },
           { href: '/chat', label: 'چت داخلی', icon: MessageSquare, matchPrefix: '/chat' },
           {
-            href: isInsideProject ? `/projects/${activeProjectId}/reports` : '/reports',
+            href: isInsideProject && activeProjectId ? `/projects/${activeProjectId}/reports` : '/reports',
             label: 'گزارش‌ها',
             icon: FileText,
             matchPrefix: '/reports',
           },
           {
-            href: isInsideProject ? `/projects/${activeProjectId}/audit` : '/audit',
+            href: isInsideProject && activeProjectId ? `/projects/${activeProjectId}/audit` : '/audit',
             label: 'تاریخچهٔ تغییرات',
             icon: History,
             matchPrefix: '/audit',
@@ -293,7 +300,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ],
       },
     ],
-    [activeProjectId, isInsideProject, pendingApprovalsCount, openDiscrepanciesCount]
+    [activeProjectId, isInsideProject, pendingApprovalsCount, openDiscrepanciesCount, projectHref]
   );
 
   const flatNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
@@ -381,7 +388,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               const active = isNavActive(item);
               return (
                 <Link
-                  key={item.href}
+                  key={`${group.id}-${item.label}`}
                   href={item.href}
                   onClick={onNavigate}
                   className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap ${
@@ -411,6 +418,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ))}
     </div>
   );
+
+  if (authStatus === 'loading') {
+    return (
+      <div className="min-h-screen bg-[#F2F6F8] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-[#0F2537] text-[#2DD4BF] flex items-center justify-center shadow-lg">
+            <Boxes className="w-6 h-6" />
+          </div>
+          <div className="text-sm font-bold text-[#0F2537]">در حال بررسی نشست کاربری...</div>
+        </div>
+        <GlobalToastBanner />
+      </div>
+    );
+  }
+
+  if (authStatus === 'unauthenticated') {
+    return (
+      <>
+        <AuthScreen />
+        <GlobalToastBanner />
+      </>
+    );
+  }
 
   return (
     <div className="jw-shell-root min-h-screen flex bg-[#F2F6F8] text-[#0F2537]">
@@ -612,7 +642,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ) : (
                 quickResults.map((item) => (
                   <button
-                    key={`${item.category}-${item.href}`}
+                    key={`${item.category}-${item.label}-${item.href}`}
                     type="button"
                     onClick={() => {
                       setQuickJumpOpen(false);
@@ -723,7 +753,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <div className="relative">
                 <button
                   type="button"
-                  aria-label="تغییر حساب کاربری"
+                  aria-label="منوی حساب کاربری"
+                  data-testid="account-menu-btn"
                   aria-expanded={accountMenuOpen}
                   onClick={() => setAccountMenuOpen((v) => !v)}
                   className="flex items-center gap-2.5 py-1.5 px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors"
@@ -739,69 +770,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       {state.currentUser.fullName}
                     </div>
                     <div className="text-[11px] text-slate-500 whitespace-nowrap">
-                      {state.currentUser.jobTitle}
+                      {state.currentUser.username ? (
+                        <span dir="ltr" className="inline-block">
+                          @{state.currentUser.username}
+                        </span>
+                      ) : (
+                        state.currentUser.jobTitle
+                      )}
                     </div>
                   </div>
                   <ChevronDown className="w-4 h-4 text-slate-400" />
                 </button>
 
                 {accountMenuOpen && (
-                  <div className="absolute left-0 mt-2 w-72 bg-white rounded-xl border border-slate-200 shadow-lg p-2 z-50">
+                  <div className="absolute left-0 mt-2 w-64 bg-white rounded-xl border border-slate-200 shadow-lg p-2 z-50">
                     <div className="px-2.5 py-2 border-b border-slate-100">
-                      <div className="text-xs font-semibold text-[#0F2537]">تغییر حساب کاربری (آزمون نقش‌ها)</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        دسترسی پروژه‌ها و عملیات سمت سرور بر اساس نقش هر کاربر اعمال می‌شود.
+                      <div className="text-xs font-bold text-[#0F2537]">
+                        {state.currentUser.fullName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1 flex-wrap">
+                        <span>{state.currentUser.jobTitle}</span>
+                        {state.currentUser.username && (
+                          <>
+                            <span>·</span>
+                            <span dir="ltr">@{state.currentUser.username}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="py-1 space-y-0.5">
-                      {accounts.map((acc) => {
-                        const isCurrent = acc.id === state.currentUser.id;
-                        const aftabRole = state.memberships.find(
-                          (m) => m.projectId === 'prj_aftab' && m.userId === acc.id
-                        )?.projectRole;
-                        return (
-                          <button
-                            key={acc.id}
-                            type="button"
-                            onClick={() => {
-                              setAccountMenuOpen(false);
-                              if (!isCurrent) void switchAccount(acc.id);
-                            }}
-                            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-right transition-colors ${
-                              isCurrent
-                                ? 'bg-[#E6F6F3] text-[#0D7A72]'
-                                : 'hover:bg-slate-50 text-slate-700'
-                            }`}
-                          >
-                            <span
-                              className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0"
-                              style={{ backgroundColor: acc.avatarColor }}
-                            >
-                              {acc.avatarInitials}
-                            </span>
-                            <span className="flex-1 min-w-0">
-                              <span className="block text-xs font-semibold truncate">{acc.fullName}</span>
-                              <span className="block text-[11px] text-slate-500 truncate">
-                                {acc.jobTitle}
-                                {aftabRole ? ` · ${PROJECT_ROLE_LABELS[aftabRole]}` : ''}
-                              </span>
-                            </span>
-                            {isCurrent && (
-                              <span className="text-[11px] font-semibold">فعال</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="pt-1 mt-1 border-t border-slate-100">
                       <Link
                         href="/settings"
                         onClick={() => setAccountMenuOpen(false)}
-                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-[#0E7C7B] hover:bg-[#E6F6F3] transition-colors"
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0E7C7B] transition-colors"
                       >
                         <Settings className="w-4 h-4" />
-                        <span>تنظیمات حساب، سبک UI و اندازه فونت</span>
+                        <span>تنظیمات حساب، رمز عبور و ظاهر</span>
                       </Link>
+                      <button
+                        type="button"
+                        data-testid="logout-btn"
+                        onClick={async () => {
+                          setAccountMenuOpen(false);
+                          await logout();
+                          if (pathname !== '/') {
+                            router.push('/');
+                          }
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-rose-700 hover:bg-rose-50 transition-colors"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>خروج از حساب کاربری</span>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -813,13 +833,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Isolated Global Toast */}
         <GlobalToastBanner />
 
-        {/* Step-by-Step Project Setup Tour (with Skip) */}
-        <ProjectSetupTour
-          activeProjectId={activeProjectId}
-          open={tourOpen}
-          onOpen={handleOpenTour}
-          onClose={handleCloseTour}
-        />
+        {/* Step-by-Step Project Setup Tour (with Skip) — only for authenticated users */}
+        {state && (
+          <ProjectSetupTour
+            activeProjectId={activeProjectId}
+            open={tourOpen}
+            onOpen={handleOpenTour}
+            onClose={handleCloseTour}
+          />
+        )}
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto">

@@ -4,6 +4,7 @@ import { createDefaultRubrics, computeOverallSkillScore } from './recommendation
 import { buildDecisionSchedulePreview } from './approvals';
 import { compareBimVersions, calculateStageAwareCostEstimate } from './bim';
 import { computeInvoiceDataHash, detectPurchaseDiscrepancies } from './procurement';
+import { getDefaultAiSettings } from './ollama';
 
 export function createSeedDatabase(): DatabaseState {
   const rubrics = createDefaultRubrics();
@@ -1632,3 +1633,46 @@ export function createSeedDatabase(): DatabaseState {
 
   return db;
 }
+
+/**
+ * Clean, publish-ready database with zero sample projects or demo users.
+ * Retains only the standard engineering discipline rubrics and default AI settings.
+ */
+export function createCleanProductionDatabase(): DatabaseState {
+  return {
+    users: [],
+    projects: [],
+    teams: [],
+    memberships: [],
+    rolePermissions: [],
+    rubrics: createDefaultRubrics(),
+    skillAssessments: [],
+    scoreRevisions: [],
+    phases: [],
+    tasks: [],
+    meetings: [],
+    chatChannels: [],
+    chatMessages: [],
+    reports: [],
+    decisions: [],
+    folders: [],
+    files: [],
+    notifications: [],
+    auditEvents: [],
+    purchases: [],
+    purchaseInvoices: [],
+    materialUsages: [],
+    procurementDiscrepancies: [],
+    bimVersions: [],
+    rateCatalogs: [],
+    bimMappings: [],
+    costEstimates: [],
+    delayInvestigations: [],
+    activityEvents: [],
+    bimLibraries: {},
+    bimCoordinateSystems: {},
+    aiSettings: getDefaultAiSettings(),
+    userPreferences: {},
+  };
+}
+

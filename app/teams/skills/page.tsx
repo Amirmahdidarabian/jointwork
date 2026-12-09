@@ -82,8 +82,8 @@ export default function TeamSkillsPage() {
 
   if (!state || !selectedUser || !activeRubric) return null;
 
-  const projectId = state.projects[0]?.id || 'prj_aftab';
-  const canManageMembers = can(projectId, 'manage_members');
+  const projectId = state.projects[0]?.id || '';
+  const canManageMembers = projectId ? can(projectId, 'manage_members') : true;
 
   const currentScores: Record<string, number> = draftScores ?? (() => {
     const base: Record<string, number> = {};

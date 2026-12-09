@@ -515,7 +515,11 @@ export function ProGanttChart({
                 </div>
               </div>
               <Link
-                href={`/projects/${tasks.find((t) => t.id === c.lockedTaskId)?.projectId || 'prj_aftab'}/tasks/${c.lockedTaskId}/delay`}
+                href={
+                  tasks.find((t) => t.id === c.lockedTaskId)?.projectId
+                    ? `/projects/${tasks.find((t) => t.id === c.lockedTaskId)!.projectId}/tasks/${c.lockedTaskId}/delay`
+                    : '/delay'
+                }
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 font-semibold shrink-0"
               >
                 <ClockAlert className="w-3.5 h-3.5" />

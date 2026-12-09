@@ -54,7 +54,7 @@ const DISCREPANCY_TYPE_LABELS: Record<DiscrepancyType, string> = {
 
 export default function ProjectProcurementPage() {
   const params = useParams<{ id: string }>();
-  const projectId = params?.id || 'prj_aftab';
+  const projectId = params?.id || '';
   const { state, getProject, getUser, can, apiFetch, refresh, showToast } = useJointwork();
 
   const [activeTab, setActiveTab] = useState<'purchases' | 'usage' | 'discrepancies'>('purchases');

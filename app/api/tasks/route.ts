@@ -8,7 +8,10 @@ import type { DisciplineKey, Task, TaskLockType, TaskPriority, TaskStatus } from
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const projectId = searchParams.get('projectId') || 'prj_aftab';
+  const projectId = (searchParams.get('projectId') || '').trim();
+  if (!projectId) {
+    return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
+  }
   const access = requireProjectAccess(req, projectId, 'view_project');
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });

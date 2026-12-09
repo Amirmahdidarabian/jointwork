@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   DecisionItem,
   DelayInvestigation,
+  DisciplineKey,
   DisciplineRubric,
   MaterialUsageRecord,
   MeetingRecord,
@@ -39,14 +40,7 @@ import type {
 } from '@/lib/types';
 import type { EmployeePerformanceSummary } from '@/lib/recommendations';
 
-export interface AccountSummary {
-  id: string;
-  fullName: string;
-  jobTitle: string;
-  email: string;
-  avatarInitials: string;
-  avatarColor: string;
-}
+export type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated';
 
 export interface EligibleRecipient {
   userId: string;
@@ -79,7 +73,7 @@ export interface JointworkState {
   files: ProjectFile[];
   notifications: NotificationItem[];
   auditEvents: AuditEvent[];
-  // New module collections
+  // Module collections
   purchases: PurchaseRecord[];
   purchaseInvoices: PurchaseInvoice[];
   materialUsages: MaterialUsageRecord[];
@@ -105,13 +99,30 @@ export interface JointworkState {
 
 export type JointworkToast = { message: string; tone: 'success' | 'error' | 'info' } | null;
 
+interface LoginPayload {
+  username: string;
+  password: string;
+}
+
+interface RegisterPayload {
+  fullName: string;
+  username: string;
+  password: string;
+  email?: string;
+  jobTitle?: string;
+  primaryDiscipline?: DisciplineKey;
+}
+
 interface JointworkContextValue {
   state: JointworkState | null;
-  accounts: AccountSummary[];
+  authStatus: AuthStatus;
+  hasAnyUsers: boolean;
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  switchAccount: (userId: string) => Promise<void>;
+  login: (payload: LoginPayload) => Promise<void>;
+  register: (payload: RegisterPayload) => Promise<void>;
+  logout: () => Promise<void>;
   updateAppearance: (patch: Partial<UserAppearancePreferences>) => Promise<void>;
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   getUser: (userId: string | null | undefined) => User | undefined;
@@ -125,12 +136,11 @@ const JointworkToastContext = createContext<JointworkToast>(null);
 
 export function JointworkProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<JointworkState | null>(null);
-  const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('loading');
+  const [hasAnyUsers, setHasAnyUsers] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' | 'info' } | null>(
-    null
-  );
+  const [toast, setToast] = useState<JointworkToast>(null);
 
   // Hold server-verified Bearer token strictly in React memory (never localStorage)
   const tokenRef = useRef<string | null>(null);
@@ -158,56 +168,66 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const fetchJointworkState = useCallback(async () => {
-    const ensureSession = async () => {
+  const fetchWorkspaceState = useCallback(async (): Promise<{
+    authenticated: boolean;
+    hasAnyUsers?: boolean;
+    state: JointworkState | null;
+  }> => {
+    let detectedHasAnyUsers: boolean | undefined;
+    if (!tokenRef.current) {
       const sessionRes = await fetch('/api/auth/session', { credentials: 'include' });
       if (!sessionRes.ok) {
-        throw new Error('خطا در برقراری نشست کاربری');
+        throw new Error('خطا در بررسی نشست کاربری');
       }
       const sessionJson = (await sessionRes.json()) as {
-        token: string;
-        accounts: AccountSummary[];
+        authenticated: boolean;
+        token: string | null;
+        hasAnyUsers?: boolean;
       };
+      detectedHasAnyUsers = Boolean(sessionJson.hasAnyUsers);
+      if (!sessionJson.authenticated || !sessionJson.token) {
+        tokenRef.current = null;
+        return { authenticated: false, hasAnyUsers: detectedHasAnyUsers, state: null };
+      }
       tokenRef.current = sessionJson.token;
-      setAccounts(sessionJson.accounts ?? []);
-    };
-
-    if (!tokenRef.current) {
-      await ensureSession();
     }
 
-    let res = await apiFetch('/api/state');
+    const res = await apiFetch('/api/state');
     if (res.status === 401) {
       tokenRef.current = null;
-      await ensureSession();
-      res = await apiFetch('/api/state');
+      return { authenticated: false, hasAnyUsers: detectedHasAnyUsers, state: null };
     }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'خطا در بارگذاری اطلاعات پروژه');
+      throw new Error(errBody.error || 'خطا در بارگذاری اطلاعات پنل');
     }
-    return (await res.json()) as JointworkState;
+    const data = (await res.json()) as JointworkState;
+    return { authenticated: true, hasAnyUsers: detectedHasAnyUsers, state: data };
   }, [apiFetch]);
 
   const loadState = useCallback(async () => {
     try {
       setError(null);
-      const data = await fetchJointworkState();
-      setState(data);
+      const result = await fetchWorkspaceState();
+      if (result.hasAnyUsers !== undefined) setHasAnyUsers(result.hasAnyUsers);
+      setAuthStatus(result.authenticated ? 'authenticated' : 'unauthenticated');
+      setState(result.state);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطای ارتباط با سرور');
     } finally {
       setLoading(false);
     }
-  }, [fetchJointworkState]);
+  }, [fetchWorkspaceState]);
 
   useEffect(() => {
     let active = true;
-    fetchJointworkState()
-      .then((data) => {
+    fetchWorkspaceState()
+      .then((result) => {
         if (!active) return;
         setError(null);
-        setState(data);
+        if (result.hasAnyUsers !== undefined) setHasAnyUsers(result.hasAnyUsers);
+        setAuthStatus(result.authenticated ? 'authenticated' : 'unauthenticated');
+        setState(result.state);
         setLoading(false);
       })
       .catch((err) => {
@@ -218,7 +238,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [fetchJointworkState]);
+  }, [fetchWorkspaceState]);
 
   // Apply account-scoped UI style, font pairing, and base font size immediately on <html>
   const activeUiStyle = state?.myPreferences?.uiStyle || 'classic_navy';
@@ -234,7 +254,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     root.style.fontSize = `${Math.min(22, Math.max(14, activeFontSize))}px`;
   }, [activeUiStyle, activeFontSize, activeFontPairing, activeCompact]);
 
-  // Observe browser online/offline transitions as browser_observed activity events
+  // Observe browser online/offline transitions when authenticated
   useEffect(() => {
     const reportConnectionChange = (online: boolean) => {
       if (!tokenRef.current) return;
@@ -263,34 +283,81 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     };
   }, [apiFetch]);
 
-  const switchAccount = useCallback(
-    async (userId: string) => {
+  const login = useCallback(
+    async (payload: LoginPayload) => {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Jointwork',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        token?: string;
+        user?: User;
+      };
+      if (!res.ok || !json.token) {
+        throw new Error(json.error || 'نام کاربری یا رمز عبور نادرست است.');
+      }
+      tokenRef.current = json.token;
+      setHasAnyUsers(true);
       setLoading(true);
-      try {
-        const res = await fetch('/api/auth/session', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'Jointwork',
-          },
-          credentials: 'include',
-          body: JSON.stringify({ userId }),
-        });
-        if (!res.ok) {
-          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(errBody.error || 'خطا در تغییر حساب کاربری');
-        }
-        const json = (await res.json()) as { user: User; token: string };
-        tokenRef.current = json.token;
-        await loadState();
-        showToast(`حساب کاربری به «${json.user.fullName}» تغییر یافت.`, 'info');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'خطا در تغییر حساب', 'error');
-        setLoading(false);
+      await loadState();
+      if (json.user?.fullName) {
+        showToast(`خوش آمدید، ${json.user.fullName}!`, 'success');
       }
     },
     [loadState, showToast]
   );
+
+  const register = useCallback(
+    async (payload: RegisterPayload) => {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Jointwork',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        token?: string;
+        user?: User;
+      };
+      if (!res.ok || !json.token) {
+        throw new Error(json.error || 'خطا در ایجاد حساب کاربری.');
+      }
+      tokenRef.current = json.token;
+      setHasAnyUsers(true);
+      setLoading(true);
+      await loadState();
+      if (json.user?.fullName) {
+        showToast(`حساب کاربری شما ساخته شد. خوش آمدید، ${json.user.fullName}!`, 'success');
+      }
+    },
+    [loadState, showToast]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'Jointwork' },
+        credentials: 'include',
+      });
+    } finally {
+      tokenRef.current = null;
+      setState(null);
+      setAuthStatus('unauthenticated');
+      setLoading(false);
+      showToast('با موفقیت از حساب کاربری خارج شدید.', 'info');
+    }
+  }, [showToast]);
 
   const usersById = useMemo(
     () => new Map((state?.users ?? []).map((u) => [u.id, u])),
@@ -320,7 +387,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
 
   const can = useCallback(
     (projectId: string, permission: PermissionKey) => {
-      if (!state) return false;
+      if (!state || !projectId) return false;
       const role = state.myRoles[projectId];
       if (!role) return false;
       if (permission === 'verify_invoices' && state.currentUser.isFinanceReviewer) {
@@ -335,7 +402,6 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
 
   const updateAppearance = useCallback(
     async (patch: Partial<UserAppearancePreferences>) => {
-      // Optimistically apply immediately
       setState((prev) =>
         prev
           ? {
@@ -371,11 +437,14 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
   const contextValue = useMemo<JointworkContextValue>(
     () => ({
       state,
-      accounts,
+      authStatus,
+      hasAnyUsers,
       loading,
       error,
       refresh: loadState,
-      switchAccount,
+      login,
+      register,
+      logout,
       updateAppearance,
       apiFetch,
       getUser,
@@ -383,7 +452,23 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       can,
       showToast,
     }),
-    [state, accounts, loading, error, loadState, switchAccount, updateAppearance, apiFetch, getUser, getProject, can, showToast]
+    [
+      state,
+      authStatus,
+      hasAnyUsers,
+      loading,
+      error,
+      loadState,
+      login,
+      register,
+      logout,
+      updateAppearance,
+      apiFetch,
+      getUser,
+      getProject,
+      can,
+      showToast,
+    ]
   );
 
   return (
