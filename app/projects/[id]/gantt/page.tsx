@@ -16,7 +16,7 @@ import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 export default function ProjectGanttPage() {
   const params = useParams();
   const projectId = String(params?.id || '');
-  const { state } = useJointwork();
+  const { state, apiFetch, refresh, showToast } = useJointwork();
   const [showBaseline, setShowBaseline] = useState(true);
   const [previewDecisionId, setPreviewDecisionId] = useState<string>('');
 
@@ -46,11 +46,29 @@ export default function ProjectGanttPage() {
   const usersMap = new Map(state.users.map((u) => [u.id, u.fullName]));
   const activeDecision = pendingDecisions.find((d) => d.id === previewDecisionId);
 
+  const handleQuickProgress = async (taskId: string, progress: number) => {
+    const res = await apiFetch(`/api/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        progress,
+        status: progress >= 100 ? 'completed' : progress > 0 ? 'in_progress' : 'not_started',
+      }),
+    });
+    if (res.ok) {
+      await refresh();
+      showToast('درصد پیشرفت فعالیت در برنامه زمان‌بندی به‌روزرسانی شد.');
+    } else {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      showToast(err.error || 'خطا در به‌روزرسانی پیشرفت فعالیت', 'error');
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
         title={`نمودار گانت پروژه · ${project.title}`}
-        subtitle={`نمایش قطعی فازها، کارها، وابستگی‌ها، خط مبنای مصوب و پیش‌نمایش تغییرات پیشنهادی (نسخه برنامه ${toPersianDigits(project.scheduleVersion)})`}
+        subtitle={`برنامه زمان‌بندی مهندسی با مسیر بحرانی (CPM)، روابط پیش‌نیازی، خط مبنا و تقویم جلالی (نسخه ${toPersianDigits(project.scheduleVersion)})`}
         actions={
           <Link
             href="/approvals"
@@ -65,7 +83,7 @@ export default function ProjectGanttPage() {
       <ProjectSubNav projectId={projectId} />
 
       {/* Controls Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
             <input
@@ -132,6 +150,7 @@ export default function ProjectGanttPage() {
         conflicts={state.scheduleConflictsByProject[projectId] ?? []}
         showBaseline={showBaseline}
         preview={activeDecision?.lastPreview ?? null}
+        onUpdateTaskProgress={handleQuickProgress}
       />
     </div>
   );

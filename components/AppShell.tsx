@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
   FolderKanban,
@@ -27,8 +27,10 @@ import {
   ClockAlert,
   Activity,
   Settings,
+  Search,
+  CornerDownLeft,
 } from 'lucide-react';
-import { useJointwork } from './JointworkProvider';
+import { useJointwork, useJointworkToast } from './JointworkProvider';
 import { toPersianDigits } from '@/lib/jalali';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
 
@@ -38,6 +40,34 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   matchPrefix?: string;
   badgeCount?: number;
+}
+
+interface NavGroup {
+  id: string;
+  title: string;
+  items: NavItem[];
+}
+
+/**
+ * Isolated toast renderer so toast state changes never trigger re-renders of AppShell or page content.
+ */
+function GlobalToastBanner() {
+  const toast = useJointworkToast();
+  if (!toast) return null;
+  return (
+    <div
+      role="status"
+      className={`fixed bottom-5 left-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${
+        toast.tone === 'error'
+          ? 'bg-rose-50 border-rose-200 text-rose-800'
+          : toast.tone === 'info'
+            ? 'bg-sky-50 border-sky-200 text-sky-900'
+            : 'bg-[#E6F6F3] border-[#99DDD6] text-[#0B5D56]'
+      }`}
+    >
+      {toast.message}
+    </div>
+  );
 }
 
 function getBreadcrumbs(
@@ -111,9 +141,27 @@ function getBreadcrumbs(
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
-  const { state, accounts, loading, error, refresh, switchAccount, toast } = useJointwork();
+  const router = useRouter();
+  const { state, accounts, loading, error, refresh, switchAccount } = useJointwork();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState('');
+
+  // Ctrl+K / Cmd+K global ERP command jump (Linear/Procore pattern)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickJumpOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setQuickJumpOpen(false);
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const unreadCount = useMemo(
     () => state?.notifications.filter((n) => !n.read).length ?? 0,
@@ -140,47 +188,95 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return state?.projects[0]?.id || 'prj_aftab';
   }, [pathname, state?.projects]);
 
-  const navItems: NavItem[] = [
-    { href: '/', label: 'داشبورد', icon: LayoutDashboard },
-    { href: '/projects', label: 'پروژه‌ها', icon: FolderKanban, matchPrefix: '/projects' },
-    {
-      href: `/projects/${activeProjectId}/procurement`,
-      label: 'کنترل خرید و مصالح',
-      icon: ShoppingCart,
-      badgeCount: openDiscrepanciesCount,
-    },
-    {
-      href: `/projects/${activeProjectId}/bim`,
-      label: 'نمایشگر BIM',
-      icon: Cuboid,
-    },
-    { href: '/teams', label: 'تیم‌ها و اعضا', icon: Users, matchPrefix: '/teams' },
-    { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
-    {
-      href: '/approvals',
-      label: 'بررسی و تأیید',
-      icon: ClipboardCheck,
-      matchPrefix: '/approvals',
-      badgeCount: pendingApprovalsCount,
-    },
-    {
-      href: `/projects/${activeProjectId}/gantt`,
-      label: 'نمودار گانت',
-      icon: GanttChartSquare,
-      matchPrefix: '/gantt',
-    },
-    { href: '/delay', label: 'بررسی علت تأخیر', icon: ClockAlert, matchPrefix: '/delay' },
-    { href: '/chat', label: 'چت داخلی', icon: MessageSquare, matchPrefix: '/chat' },
-    {
-      href: `/projects/${activeProjectId}/meetings`,
-      label: 'جلسات و مکالمات',
-      icon: Mic,
-      matchPrefix: '/meetings',
-    },
-    { href: '/reports', label: 'گزارش‌ها', icon: FileText, matchPrefix: '/reports' },
-    { href: '/decisions', label: 'تصمیم‌ها و تغییرات', icon: GitBranch, matchPrefix: '/decisions' },
-    { href: '/audit', label: 'تاریخچهٔ تغییرات', icon: History, matchPrefix: '/audit' },
-  ];
+  const navGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: 'executive',
+        title: 'میزکار اجرایی',
+        items: [
+          { href: '/', label: 'داشبورد مدیر', icon: LayoutDashboard },
+          { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
+          {
+            href: '/approvals',
+            label: 'بررسی و تأیید',
+            icon: ClipboardCheck,
+            matchPrefix: '/approvals',
+            badgeCount: pendingApprovalsCount,
+          },
+        ],
+      },
+      {
+        id: 'engineering',
+        title: 'مهندسی و زمان‌بندی',
+        items: [
+          { href: '/projects', label: 'پروژه‌ها', icon: FolderKanban, matchPrefix: '/projects' },
+          {
+            href: `/projects/${activeProjectId}/gantt`,
+            label: 'نمودار گانت',
+            icon: GanttChartSquare,
+            matchPrefix: '/gantt',
+          },
+          {
+            href: `/projects/${activeProjectId}/bim`,
+            label: 'نمایشگر BIM',
+            icon: Cuboid,
+          },
+          { href: '/delay', label: 'بررسی علت تأخیر', icon: ClockAlert, matchPrefix: '/delay' },
+        ],
+      },
+      {
+        id: 'procurement',
+        title: 'تدارکات و کنترل هزینه',
+        items: [
+          {
+            href: `/projects/${activeProjectId}/procurement`,
+            label: 'خرید، انبار و فاکتور',
+            icon: ShoppingCart,
+            badgeCount: openDiscrepanciesCount,
+          },
+          { href: '/decisions', label: 'تصمیم‌ها و تغییرات', icon: GitBranch, matchPrefix: '/decisions' },
+        ],
+      },
+      {
+        id: 'governance',
+        title: 'هماهنگی و حاکمیت',
+        items: [
+          { href: '/teams', label: 'تیم‌ها و اعضا', icon: Users, matchPrefix: '/teams' },
+          {
+            href: `/projects/${activeProjectId}/meetings`,
+            label: 'جلسات و مکالمات',
+            icon: Mic,
+            matchPrefix: '/meetings',
+          },
+          { href: '/chat', label: 'چت داخلی', icon: MessageSquare, matchPrefix: '/chat' },
+          { href: '/reports', label: 'گزارش‌ها', icon: FileText, matchPrefix: '/reports' },
+          { href: '/audit', label: 'تاریخچهٔ تغییرات', icon: History, matchPrefix: '/audit' },
+        ],
+      },
+    ],
+    [activeProjectId, pendingApprovalsCount, openDiscrepanciesCount]
+  );
+
+  const flatNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
+
+  const quickResults = useMemo(() => {
+    const q = quickQuery.trim().toLowerCase();
+    const entries: Array<{ label: string; category: string; href: string }> = [
+      ...flatNavItems.map((i) => ({ label: i.label, category: 'ماژول ERP', href: i.href })),
+      ...(state?.projects ?? []).map((p) => ({
+        label: p.title,
+        category: 'پروژه',
+        href: `/projects/${p.id}`,
+      })),
+      ...(state?.tasks ?? []).slice(0, 12).map((t) => ({
+        label: t.title,
+        category: 'فعالیت پروژه',
+        href: `/projects/${t.projectId}/tasks/${t.id}`,
+      })),
+    ];
+    if (!q) return entries.slice(0, 10);
+    return entries.filter((e) => e.label.toLowerCase().includes(q)).slice(0, 10);
+  }, [quickQuery, flatNavItems, state?.projects, state?.tasks]);
 
   const breadcrumbs = useMemo(
     () => getBreadcrumbs(pathname, state?.projects ?? []),
@@ -215,105 +311,153 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return item.matchPrefix ? pathname.startsWith(item.matchPrefix) : pathname === item.href;
   };
 
+  const handleProjectSwitch = (nextProjectId: string) => {
+    const match = pathname.match(/^\/projects\/[^/]+(\/.*)?$/);
+    if (match) {
+      router.push(`/projects/${nextProjectId}${match[1] || ''}`);
+    } else {
+      router.push(`/projects/${nextProjectId}`);
+    }
+  };
+
+  const renderGroupedNav = (onNavigate?: () => void) => (
+    <div className="space-y-2.5">
+      {navGroups.map((group) => (
+        <div key={group.id}>
+          <div className="px-3 mb-1 text-[10px] font-bold tracking-wide text-slate-400">
+            {group.title}
+          </div>
+          <div className="space-y-0.5">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = isNavActive(item);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={onNavigate}
+                  className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0E7C7B] text-white'
+                      : 'text-slate-300 hover:bg-white/8 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badgeCount && item.badgeCount > 0 ? (
+                    <span
+                      className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded ${
+                        active ? 'bg-white/20 text-white' : 'bg-[#0E7C7B]/30 text-[#5EEAD4]'
+                      }`}
+                    >
+                      {toPersianDigits(item.badgeCount)}
+                    </span>
+                  ) : null}
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
   return (
     <div className="jw-shell-root min-h-screen flex bg-[#F2F6F8] text-[#0F2537]">
       {/* Desktop Right-Side Dark Navy Sidebar */}
       <aside
         aria-label="منوی اصلی"
-        className="hidden lg:flex lg:flex-col w-[240px] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-screen select-none border-l border-[#19354B]"
+        data-testid="erp-sidebar"
+        className="hidden lg:flex lg:flex-col w-[248px] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-screen select-none border-l border-[#19354B]"
       >
-        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-white/10">
+        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-[#0E7C7B]/20 border border-[#14B8A6]/40 flex items-center justify-center text-[#2DD4BF]">
             <Boxes className="w-5 h-5" />
           </div>
-          <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap" dir="ltr">
-            Jointwork
-          </span>
+          <div className="min-w-0">
+            <span className="block text-base font-bold tracking-tight text-white leading-none" dir="ltr">
+              Jointwork
+            </span>
+            <span className="block text-[10px] text-slate-400 mt-0.5">سامانه ERP و کنترل پروژه</span>
+          </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = isNavActive(item);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#0E7C7B] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {item.badgeCount && item.badgeCount > 0 ? (
-                  <span
-                    className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded ${
-                      active ? 'bg-white/20 text-white' : 'bg-[#0E7C7B]/30 text-[#5EEAD4]'
-                    }`}
-                  >
-                    {toPersianDigits(item.badgeCount)}
-                  </span>
-                ) : null}
-              </Link>
-            );
-          })}
-        </nav>
+        {/* Active Project Selector (Procore / Linear Workspace Context) */}
+        {state && state.projects.length > 0 && (
+          <div className="px-3 py-2 border-b border-white/10 shrink-0">
+            <label htmlFor="sidebar-project-select" className="block text-[10px] text-slate-400 mb-1 px-1">
+              پروژه فعال
+            </label>
+            <select
+              id="sidebar-project-select"
+              value={activeProjectId}
+              onChange={(e) => handleProjectSwitch(e.target.value)}
+              className="w-full rounded-lg bg-white/8 border border-white/12 px-2.5 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-[#2DD4BF]"
+            >
+              {state.projects.map((p) => (
+                <option key={p.id} value={p.id} className="text-[#0F2537] bg-white">
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
-        <div className="p-3 border-t border-white/10 space-y-1">
+        <nav className="flex-1 overflow-y-auto px-3 py-2.5">{renderGroupedNav()}</nav>
+
+        <div className="p-2.5 border-t border-white/10 grid grid-cols-2 gap-1 shrink-0">
           <Link
             href="/activity"
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors truncate ${
               pathname === '/activity'
                 ? 'bg-[#0E7C7B] text-white'
                 : 'text-slate-300 hover:bg-white/8 hover:text-white'
             }`}
           >
-            <Activity className="w-4 h-4 shrink-0" />
-            <span>سوابق فعالیت کاربر</span>
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">سوابق فعالیت</span>
           </Link>
           <Link
             href="/teams/roles"
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors truncate ${
               pathname === '/teams/roles'
                 ? 'bg-[#0E7C7B] text-white'
                 : 'text-slate-300 hover:bg-white/8 hover:text-white'
             }`}
           >
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>نقش‌ها و دسترسی‌ها</span>
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">نقش‌ها</span>
           </Link>
           <Link
             href="/notifications"
-            className={`flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+            className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
               pathname === '/notifications'
                 ? 'bg-[#0E7C7B] text-white'
                 : 'text-slate-300 hover:bg-white/8 hover:text-white'
             }`}
           >
-            <span className="flex items-center gap-2.5">
-              <Bell className="w-4 h-4 shrink-0" />
-              <span>اعلان‌ها</span>
+            <span className="flex items-center gap-1.5 truncate">
+              <Bell className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">اعلان‌ها</span>
             </span>
             {unreadCount > 0 && (
-              <span className="text-[11px] font-semibold tabular-nums bg-rose-500/90 text-white px-1.5 py-0.5 rounded">
+              <span className="text-[10px] font-semibold tabular-nums bg-rose-500/90 text-white px-1 py-0.2 rounded">
                 {toPersianDigits(unreadCount)}
               </span>
             )}
           </Link>
           <Link
             href="/settings"
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors truncate ${
               pathname === '/settings'
                 ? 'bg-[#0E7C7B] text-white'
                 : 'text-slate-300 hover:bg-white/8 hover:text-white'
             }`}
           >
-            <Settings className="w-4 h-4 shrink-0" />
-            <span>تنظیمات و ظاهر</span>
+            <Settings className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">تنظیمات</span>
           </Link>
         </div>
       </aside>
@@ -321,7 +465,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="jw-mobile-sidebar w-[260px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl">
+          <div className="jw-mobile-sidebar w-[264px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl">
             <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
               <div className="flex items-center gap-2">
                 <Boxes className="w-5 h-5 text-[#2DD4BF]" />
@@ -338,61 +482,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = isNavActive(item);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium ${
-                      active ? 'bg-[#0E7C7B] text-white' : 'text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon className="w-4 h-4" />
-                      <span>{item.label}</span>
-                    </span>
-                    {item.badgeCount ? (
-                      <span className="text-xs tabular-nums">{toPersianDigits(item.badgeCount)}</span>
-                    ) : null}
-                  </Link>
-                );
-              })}
-              <Link
-                href="/activity"
-                onClick={() => setMobileMenuOpen(false)}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-              >
-                <Activity className="w-4 h-4" />
-                <span>سوابق فعالیت کاربر</span>
-              </Link>
-              <Link
-                href="/teams/roles"
-                onClick={() => setMobileMenuOpen(false)}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>نقش‌ها و دسترسی‌ها</span>
-              </Link>
-              <Link
-                href="/notifications"
-                onClick={() => setMobileMenuOpen(false)}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-              >
-                <Bell className="w-4 h-4" />
-                <span>اعلان‌ها ({toPersianDigits(unreadCount)})</span>
-              </Link>
-              <Link
-                href="/settings"
-                onClick={() => setMobileMenuOpen(false)}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-              >
-                <Settings className="w-4 h-4" />
-                <span>تنظیمات و ظاهر</span>
-              </Link>
+            <nav className="flex-1 overflow-y-auto p-3">
+              {renderGroupedNav(() => setMobileMenuOpen(false))}
+              <div className="mt-4 pt-3 border-t border-white/10 space-y-1">
+                <Link
+                  href="/activity"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
+                >
+                  <Activity className="w-4 h-4" />
+                  <span>سوابق فعالیت کاربر</span>
+                </Link>
+                <Link
+                  href="/teams/roles"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>نقش‌ها و دسترسی‌ها</span>
+                </Link>
+                <Link
+                  href="/notifications"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
+                >
+                  <Bell className="w-4 h-4" />
+                  <span>اعلان‌ها ({toPersianDigits(unreadCount)})</span>
+                </Link>
+                <Link
+                  href="/settings"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
+                >
+                  <Settings className="w-4 h-4" />
+                  <span>تنظیمات و ظاهر</span>
+                </Link>
+              </div>
             </nav>
           </div>
           <button
@@ -401,6 +526,63 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             onClick={() => setMobileMenuOpen(false)}
             className="flex-1 bg-slate-900/50"
           />
+        </div>
+      )}
+
+      {/* Quick Jump Command Palette (Ctrl+K) */}
+      {quickJumpOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 flex items-start justify-center pt-20 px-4"
+          onClick={() => setQuickJumpOpen(false)}
+        >
+          <div
+            data-testid="erp-quick-jump-modal"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2.5">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                autoFocus
+                type="text"
+                value={quickQuery}
+                onChange={(e) => setQuickQuery(e.target.value)}
+                placeholder="جستجوی سریع پروژه، ماژول ERP یا فعالیت..."
+                className="flex-1 text-sm text-[#0F2537] placeholder:text-slate-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setQuickJumpOpen(false)}
+                className="text-[11px] text-slate-500 border border-slate-200 rounded px-1.5 py-0.5 hover:bg-slate-100"
+              >
+                Esc
+              </button>
+            </div>
+            <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+              {quickResults.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">نتیجه‌ای یافت نشد</div>
+              ) : (
+                quickResults.map((item) => (
+                  <button
+                    key={`${item.category}-${item.href}`}
+                    type="button"
+                    onClick={() => {
+                      setQuickJumpOpen(false);
+                      setQuickQuery('');
+                      router.push(item.href);
+                    }}
+                    className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-right hover:bg-[#E6F6F3]/60 transition-colors"
+                  >
+                    <span className="text-xs font-semibold text-[#0F2537] truncate">{item.label}</span>
+                    <span className="flex items-center gap-2 text-[11px] text-slate-500 shrink-0">
+                      <span>{item.category}</span>
+                      <CornerDownLeft className="w-3.5 h-3.5 text-slate-400" />
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -439,7 +621,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQuickJumpOpen(true)}
+              data-testid="erp-quick-jump-trigger"
+              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <span>جستجوی سریع</span>
+              <kbd className="text-[10px] font-mono bg-white border border-slate-200 rounded px-1 py-0.5 text-slate-500" dir="ltr">
+                Ctrl+K
+              </kbd>
+            </button>
+
             <Link
               href="/settings"
               aria-label="تنظیمات حساب، سبک ظاهر و هوش مصنوعی لوکال"
@@ -450,7 +645,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               }`}
             >
               <Settings className="w-4 h-4" />
-              <span>تنظیمات</span>
+              <span className="hidden md:inline">تنظیمات</span>
             </Link>
 
             <Link
@@ -557,21 +752,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        {/* Global Toast */}
-        {toast && (
-          <div
-            role="status"
-            className={`fixed bottom-5 left-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${
-              toast.tone === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : toast.tone === 'info'
-                  ? 'bg-sky-50 border-sky-200 text-sky-900'
-                  : 'bg-[#E6F6F3] border-[#99DDD6] text-[#0B5D56]'
-            }`}
-          >
-            {toast.message}
-          </div>
-        )}
+        {/* Isolated Global Toast */}
+        <GlobalToastBanner />
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto">

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AiProviderSettings,
   AuditEvent,
@@ -85,6 +85,8 @@ export interface JointworkState {
   materialUsages: MaterialUsageRecord[];
   procurementDiscrepancies: ProcurementDiscrepancy[];
   bimVersions: BimModelVersion[];
+  bimLibraries: Record<string, import('@/lib/bimLibrary').ProjectBimLibrary>;
+  bimCoordinateSystems: Record<string, import('@/lib/bimCoordinates').ProjectCoordinateSystem>;
   rateCatalogs: ScheduleOfRatesCatalog[];
   bimMappings: BimQuantityMapping[];
   costEstimates: ChangeCostEstimate[];
@@ -101,6 +103,8 @@ export interface JointworkState {
   };
 }
 
+export type JointworkToast = { message: string; tone: 'success' | 'error' | 'info' } | null;
+
 interface JointworkContextValue {
   state: JointworkState | null;
   accounts: AccountSummary[];
@@ -113,11 +117,11 @@ interface JointworkContextValue {
   getUser: (userId: string | null | undefined) => User | undefined;
   getProject: (projectId: string | null | undefined) => Project | undefined;
   can: (projectId: string, permission: PermissionKey) => boolean;
-  toast: { message: string; tone: 'success' | 'error' | 'info' } | null;
   showToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
 const JointworkContext = createContext<JointworkContextValue | null>(null);
+const JointworkToastContext = createContext<JointworkToast>(null);
 
 export function JointworkProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<JointworkState | null>(null);
@@ -288,20 +292,30 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     [loadState, showToast]
   );
 
+  const usersById = useMemo(
+    () => new Map((state?.users ?? []).map((u) => [u.id, u])),
+    [state?.users]
+  );
+
+  const projectsById = useMemo(
+    () => new Map((state?.projects ?? []).map((p) => [p.id, p])),
+    [state?.projects]
+  );
+
   const getUser = useCallback(
     (userId: string | null | undefined) => {
-      if (!userId || !state) return undefined;
-      return state.users.find((u) => u.id === userId);
+      if (!userId) return undefined;
+      return usersById.get(userId);
     },
-    [state]
+    [usersById]
   );
 
   const getProject = useCallback(
     (projectId: string | null | undefined) => {
-      if (!projectId || !state) return undefined;
-      return state.projects.find((p) => p.id === projectId);
+      if (!projectId) return undefined;
+      return projectsById.get(projectId);
     },
-    [state]
+    [projectsById]
   );
 
   const can = useCallback(
@@ -354,25 +368,29 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     [apiFetch, showToast]
   );
 
+  const contextValue = useMemo<JointworkContextValue>(
+    () => ({
+      state,
+      accounts,
+      loading,
+      error,
+      refresh: loadState,
+      switchAccount,
+      updateAppearance,
+      apiFetch,
+      getUser,
+      getProject,
+      can,
+      showToast,
+    }),
+    [state, accounts, loading, error, loadState, switchAccount, updateAppearance, apiFetch, getUser, getProject, can, showToast]
+  );
+
   return (
-    <JointworkContext.Provider
-      value={{
-        state,
-        accounts,
-        loading,
-        error,
-        refresh: loadState,
-        switchAccount,
-        updateAppearance,
-        apiFetch,
-        getUser,
-        getProject,
-        can,
-        toast,
-        showToast,
-      }}
-    >
-      {children}
+    <JointworkContext.Provider value={contextValue}>
+      <JointworkToastContext.Provider value={toast}>
+        {children}
+      </JointworkToastContext.Provider>
     </JointworkContext.Provider>
   );
 }
@@ -383,4 +401,8 @@ export function useJointwork(): JointworkContextValue {
     throw new Error('useJointwork must be used within JointworkProvider');
   }
   return ctx;
+}
+
+export function useJointworkToast(): JointworkToast {
+  return useContext(JointworkToastContext);
 }

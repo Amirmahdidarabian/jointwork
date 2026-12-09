@@ -119,6 +119,12 @@ export async function GET(req: NextRequest) {
     materialUsages: db.materialUsages.filter((u) => projectIds.has(u.projectId)),
     procurementDiscrepancies: db.procurementDiscrepancies.filter((d) => projectIds.has(d.projectId)),
     bimVersions: db.bimVersions.filter((b) => projectIds.has(b.projectId)),
+    bimLibraries: Object.fromEntries(
+      Object.entries(db.bimLibraries || {}).filter(([pid]) => projectIds.has(pid))
+    ),
+    bimCoordinateSystems: Object.fromEntries(
+      Object.entries(db.bimCoordinateSystems || {}).filter(([pid]) => projectIds.has(pid))
+    ),
     rateCatalogs: db.rateCatalogs.filter((c) => projectIds.has(c.projectId)),
     bimMappings: db.bimMappings.filter((m) => projectIds.has(m.projectId)),
     costEstimates: db.costEstimates.filter((e) => projectIds.has(e.projectId)),

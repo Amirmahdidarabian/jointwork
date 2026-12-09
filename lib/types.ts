@@ -598,7 +598,115 @@ export interface ProcurementDiscrepancy {
 
 /* ================= SECTION 2 & 3: BIM / IFC, TAKEOFF, RATE CATALOG & COST ESTIMATES ================= */
 
-export type QuantitySourceType = 'ifc_model' | 'geometry_derived' | 'manual_correction';
+export type QuantitySourceType =
+  | 'ifc_model'
+  | 'geometry_derived'
+  | 'manual_correction'
+  | 'missing_or_invalid';
+
+export interface BimLayerDefinition {
+  id: string;
+  name: string;
+  discipline: DisciplineKey;
+  locked: boolean;
+  colorHex: string;
+}
+
+export interface BimLayerSet {
+  id: string;
+  name: string;
+  hiddenLayerIds: string[];
+}
+
+export type BimImportValidationStatus =
+  | 'processing'
+  | 'ready'
+  | 'partially_readable'
+  | 'invalid_or_unsupported';
+
+export interface BimImportValidationReport {
+  status: BimImportValidationStatus;
+  parserName: string;
+  parserVersion: string;
+  schemaVersion: string;
+  unitDetected: 'm' | 'mm' | 'ft' | 'unknown';
+  checksumSha256: string;
+  byteLength: number;
+  georeferenceStatus: 'georeferenced' | 'unspecified' | 'ambiguous';
+  georeferenceSummary: string;
+  duplicateGuids: string[];
+  parsedFlags: {
+    shape: boolean;
+    placements: boolean;
+    units: boolean;
+    properties: boolean;
+    quantities: boolean;
+    georeference: boolean;
+  };
+  warnings: string[];
+}
+
+export type ConstructionLayerRole =
+  | 'finish'
+  | 'insulation'
+  | 'core'
+  | 'air_gap'
+  | 'membrane'
+  | 'plaster';
+
+export type ConstructionHatchType =
+  | 'solid'
+  | 'brick'
+  | 'concrete'
+  | 'insulation'
+  | 'diagonal'
+  | 'plaster'
+  | 'steel'
+  | 'glass'
+  | 'wood';
+
+export interface ConstructionLayer {
+  id: string;
+  name: string;
+  thicknessMm: number;
+  role: ConstructionLayerRole;
+  hatch: ConstructionHatchType;
+  color: string;
+  thermalLambda?: number; // W/(m·K) for U-value calculation
+}
+
+export interface ConstructionComposite {
+  id: string;
+  code: string;
+  name: string;
+  category:
+    | 'wall_ext'
+    | 'wall_int'
+    | 'wall_struct'
+    | 'slab'
+    | 'roof'
+    | 'column'
+    | 'beam'
+    | 'door'
+    | 'window';
+  ifcClass: 'IfcWall' | 'IfcColumn' | 'IfcBeam' | 'IfcSlab' | 'IfcDoor' | 'IfcWindow';
+  description: string;
+  layers: ConstructionLayer[];
+  fireRating: string;
+  acousticRating?: string;
+  defaultLayerName: string;
+  isExternal: boolean;
+  loadBearing: boolean;
+}
+
+export interface BimStoryLevel {
+  id: string;
+  index: number; // e.g. -1, 0, 1, 2
+  name: string; // e.g. 'طبقه همکف'
+  elevation: number; // meters from ±0.00
+  heightToNext: number; // story height in meters
+  visible: boolean;
+}
 
 export interface BimElementQuantity {
   globalId: string;
@@ -616,6 +724,38 @@ export interface BimElementQuantity {
   // 3D bounding box & placement for deterministic relocation & Three.js visualization
   position: [number, number, number];
   dimensions: [number, number, number]; // width, height, depth (meters)
+  rotationY?: number; // Radians around vertical Y axis (for angled ArchiCAD walls/beams/doors)
+  // ArchiCAD / Revit Construction Assembly, Layer & Level Linking
+  compositeId?: string; // e.g. EXT_W35, INT_W15, STR_W25, SLB_F32
+  layerId?: string; // stable project-scoped layer ID (e.g. lyr_wall_ext, lyr_ifc_ref)
+  layerName?: string; // e.g. 'معماری - دیوار خارجی'
+  baseOffset?: number; // meters relative to home story elevation
+  topLinkedStory?: string; // linked story name or 'free'
+  // Type vs Instance & Origin Provenance
+  originKind?: 'native' | 'ifc_reference';
+  typeId?: string;
+  typeRevision?: number;
+  typeRevisionPolicy?: 'follow_type' | 'pinned';
+  // Independent IFC vs Geometry quantity provenance
+  ifcExportedValue?: number;
+  ifcQuantitySet?: string;
+  ifcQuantityName?: string;
+  geometryDerivedValue?: number;
+  geometryMethod?: string;
+  quantityDiscrepancy?: number;
+  // Optional 2D polygon + holes for analytical slabs
+  polygon2D?: Array<[number, number]>;
+  holes2D?: Array<Array<[number, number]>>;
+  // Native IFC / BonsaiBIM authoring metadata
+  typeCode?: string; // e.g. WT01, CT01, ST01 (IfcTypeProduct code)
+  material?: string; // e.g. بتن مسلح C30, آجر سفال, شیشه دوجداره
+  psets?: {
+    isExternal?: boolean;
+    loadBearing?: boolean;
+    fireRating?: string;
+    acousticRating?: string;
+    reference?: string;
+  };
   manualCorrection?: {
     previousValue: number;
     correctedValue: number;
@@ -648,7 +788,12 @@ export interface BimModelVersion {
   sourceFormat?: BimSourceFormat;
   sourceSoftware?: string;
   importNotice?: string;
+  checksumSha256?: string;
+  byteLength?: number;
+  validationReport?: BimImportValidationReport;
   sheets?: BimDrawingSheet[];
+  stories?: BimStoryLevel[];
+  customComposites?: ConstructionComposite[];
   fileId?: string;
   fileName: string;
   schemaVersion: string;
@@ -882,6 +1027,9 @@ export interface DatabaseState {
   costEstimates: ChangeCostEstimate[];
   delayInvestigations: DelayInvestigation[];
   activityEvents: UserActivityEvent[];
+  // BIM Element Libraries & Survey Coordinate Systems per project
+  bimLibraries?: Record<string, import('./bimLibrary').ProjectBimLibrary>;
+  bimCoordinateSystems?: Record<string, import('./bimCoordinates').ProjectCoordinateSystem>;
   // Account appearance & local Ollama AI config
   aiSettings?: AiProviderSettings;
   userPreferences?: Record<string, UserAppearancePreferences>;

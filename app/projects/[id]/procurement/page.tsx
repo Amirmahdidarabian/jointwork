@@ -17,6 +17,7 @@ import {
   Truck,
   Layers,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import {
@@ -26,6 +27,7 @@ import {
   PermissionDenied,
   ProjectSubNav,
 } from '@/components/ui/JointworkPrimitives';
+import { ErpProcessStepper, type ErpProcessStep } from '@/components/ui/ErpProcessStepper';
 import {
   canFinalizePurchase,
   computePurchaseMetrics,
@@ -423,41 +425,75 @@ export default function ProjectProcurementPage() {
         }
       />
 
-      {/* 3 Module Tabs */}
-      <div className="flex items-center gap-6 border-b border-slate-200 mb-5">
-        {[
-          { key: 'purchases', label: 'خریدها', count: purchases.length },
-          { key: 'usage', label: 'مصرف مصالح', count: usages.length },
+      {/* 4-Stage Guided Procurement Workflow (Odoo Purchase -> Receipt -> Consumption -> Audit) */}
+      {(() => {
+        const finalizedCount = purchases.filter((p) => p.status === 'finalized').length;
+        const openDiscCount = discrepancies.filter((d) => d.status === 'open').length;
+        const procSteps: ErpProcessStep[] = [
           {
-            key: 'discrepancies',
-            label: 'مغایرت‌ها',
-            count: discrepancies.filter((d) => d.status === 'open').length,
+            id: 'purchases',
+            label: 'ثبت خرید و تحویل جزئی',
+            subtitle: `${toPersianDigits(purchases.length)} سفارش ثبت‌شده`,
+            count: purchases.length,
+            status: activeTab === 'purchases' ? 'current' : purchases.length > 0 ? 'completed' : 'upcoming',
           },
-        ].map((tab) => {
-          const active = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key as typeof activeTab)}
-              className={`pb-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
-                active
-                  ? 'border-[#0E7C7B] text-[#0E7C7B]'
-                  : 'border-transparent text-slate-600 hover:text-[#0F2537]'
-              }`}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={`text-[11px] px-1.5 py-0.5 rounded tabular-nums ${
-                  active ? 'bg-[#E6F6F3] text-[#0D7A72]' : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {toPersianDigits(tab.count)}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+          {
+            id: 'usage',
+            label: 'مصرف و موجودی انبار',
+            subtitle: `${toPersianDigits(usages.length)} سند مصرف`,
+            count: usages.length,
+            status: activeTab === 'usage' ? 'current' : usages.length > 0 ? 'completed' : 'upcoming',
+          },
+          {
+            id: 'invoice_gate',
+            label: 'استعلام فاکتور و نهایی‌سازی',
+            subtitle: `${toPersianDigits(finalizedCount)} از ${toPersianDigits(purchases.length)} نهایی‌شده`,
+            status: finalizedCount === purchases.length && purchases.length > 0 ? 'completed' : activeTab === 'purchases' ? 'upcoming' : 'upcoming',
+          },
+          {
+            id: 'discrepancies',
+            label: 'رسیدگی به مغایرت‌ها',
+            subtitle: openDiscCount > 0 ? `${toPersianDigits(openDiscCount)} مغایرت باز` : 'بدون مغایرت باز',
+            count: openDiscCount,
+            status: activeTab === 'discrepancies' ? 'current' : openDiscCount === 0 ? 'completed' : 'upcoming',
+          },
+        ];
+
+        const nextProcAction =
+          activeTab === 'purchases' && openDiscCount > 0
+            ? {
+                label: 'مشاهده مغایرت‌های باز',
+                description: 'برای نهایی‌کردن خرید، فاکتور را در ستون چپ بارگذاری و استعلام کنید یا مغایرت‌ها را ببندید.',
+                onClick: () => setActiveTab('discrepancies'),
+              }
+            : activeTab === 'usage'
+              ? {
+                  label: 'بازگشت به فاکتور و نهایی‌سازی',
+                  description: 'مصرف مصالح را ثبت کنید تا موجودی انبار به‌صورت خودکار به‌روز شود.',
+                  onClick: () => setActiveTab('purchases'),
+                }
+              : canManageProc
+                ? {
+                    label: 'ثبت سفارش خرید جدید',
+                    description: 'گام ۱: ثبت سفارش خرید بر اساس برآورد و فهرست‌بها، سپس تحویل جزئی و استعلام فاکتور.',
+                    onClick: () => setShowNewPurchase(true),
+                  }
+                : undefined;
+
+        return (
+          <div className="mb-5">
+            <ErpProcessStepper
+              title="فرایند ۴ مرحله‌ای کنترل خرید، انبار و فاکتور"
+              steps={procSteps}
+              onSelectStep={(stepId) => {
+                if (stepId === 'invoice_gate') setActiveTab('purchases');
+                else setActiveTab(stepId as typeof activeTab);
+              }}
+              nextAction={nextProcAction}
+            />
+          </div>
+        );
+      })()}
 
       {pageError && (
         <div className="mb-4">
@@ -465,22 +501,33 @@ export default function ProjectProcurementPage() {
         </div>
       )}
 
-      {/* Create Purchase Inline Form */}
+      {/* Progressive-Disclosure Modal for Creating a New Purchase Draft */}
       {showNewPurchase && (
-        <form
-          onSubmit={handleCreatePurchase}
-          className="bg-white border border-[#99DDD6] rounded-xl p-5 mb-5 space-y-4"
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => setShowNewPurchase(false)}
         >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#0F2537]">ثبت پیش‌نویس خرید جدید</h2>
-            <button
-              type="button"
-              onClick={() => setShowNewPurchase(false)}
-              className="text-xs text-slate-500 hover:text-slate-800"
-            >
-              بستن
-            </button>
-          </div>
+          <form
+            onSubmit={handleCreatePurchase}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-[#0F2537]">مرحله ۱ — ثبت پیش‌نویس خرید جدید</h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  مقدار برآورد و ردیف فهرست‌بها را متصل کنید تا کنترل مغایرت به‌صورت خودکار فعال شود.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewPurchase(false)}
+                aria-label="بستن فرم خرید"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">نام قلم مصالح</label>
@@ -601,16 +648,24 @@ export default function ProjectProcurementPage() {
               </select>
             </div>
           </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0A6261]"
-            >
-              ذخیره پیش‌نویس خرید
-            </button>
-          </div>
-        </form>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowNewPurchase(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-xs sm:text-sm font-medium hover:bg-slate-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0A6261]"
+              >
+                ذخیره پیش‌نویس خرید
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* TAB 1: خریدها */}

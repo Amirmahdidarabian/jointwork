@@ -21,6 +21,7 @@ import {
   ProjectSubNav,
   TaskStatusLabel,
 } from '@/components/ui/JointworkPrimitives';
+import { ErpProcessStepper, type ErpProcessStep } from '@/components/ui/ErpProcessStepper';
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 
 export default function ProjectDashboardPage() {
@@ -75,6 +76,75 @@ export default function ProjectDashboardPage() {
       />
 
       <ProjectSubNav projectId={projectId} />
+
+      {/* 5-Stage Guided Project Lifecycle Stepper */}
+      {(() => {
+        const pendingDecs = decisions.filter((d) => d.status === 'pending_review');
+        const lifecycleSteps: ErpProcessStep[] = [
+          {
+            id: 'bim',
+            label: 'مدل BIM و متره',
+            subtitle: `${toPersianDigits(ifcModels.length)} نسخه IFC`,
+            status: ifcModels.length > 0 ? 'completed' : 'current',
+            href: `/projects/${projectId}/bim`,
+          },
+          {
+            id: 'schedule',
+            label: 'برنامه گانت و CPM',
+            subtitle: conflicts.length > 0 ? `${toPersianDigits(conflicts.length)} تداخل قفل` : `نسخه ${toPersianDigits(project.scheduleVersion)}`,
+            status: conflicts.length > 0 ? 'current' : 'completed',
+            href: `/projects/${projectId}/gantt`,
+          },
+          {
+            id: 'execution',
+            label: 'اجرای فعالیت‌ها',
+            subtitle: `${toPersianDigits(avgProgress)}٪ پیشرفت کل`,
+            status: avgProgress >= 100 ? 'completed' : 'current',
+            href: `/projects/${projectId}/tasks`,
+          },
+          {
+            id: 'procurement',
+            label: 'تدارکات و فاکتورها',
+            subtitle: openDiscrepancies.length > 0 ? `${toPersianDigits(openDiscrepancies.length)} مغایرت باز` : `${toPersianDigits(purchases.length)} خرید ثبت‌شده`,
+            status: openDiscrepancies.length > 0 ? 'current' : purchases.length > 0 ? 'completed' : 'upcoming',
+            href: `/projects/${projectId}/procurement`,
+          },
+          {
+            id: 'approvals',
+            label: 'کنترل تغییر و تحویل',
+            subtitle: pendingDecs.length > 0 ? `${toPersianDigits(pendingDecs.length)} تغییر در انتظار` : 'آماده تحویل مرحله‌ای',
+            status: project.status === 'completed' ? 'completed' : pendingDecs.length > 0 ? 'current' : 'upcoming',
+            href: '/approvals',
+          },
+        ];
+
+        const nextStep =
+          conflicts.length > 0
+            ? {
+                label: 'باز کردن نمودار گانت',
+                description: 'تداخل تاریخ قفل‌شده شناسایی شده است — ابتدا مسیر بحرانی و تأخیر را بررسی کنید.',
+                href: `/projects/${projectId}/gantt`,
+              }
+            : openDiscrepancies.length > 0
+              ? {
+                  label: 'رسیدگی به مغایرت خرید',
+                  description: `${toPersianDigits(openDiscrepancies.length)} مغایرت تدارکات منتظر بررسی و تایید است.`,
+                  href: `/projects/${projectId}/procurement`,
+                }
+              : {
+                  label: 'به‌روزرسانی پیشرفت کارها',
+                  description: 'کارهای جاری را بررسی و درصد پیشرفت مرحله فعلی را ثبت کنید.',
+                  href: `/projects/${projectId}/tasks`,
+                };
+
+        return (
+          <ErpProcessStepper
+            title="چرخه ۵ مرحله‌ای اجرای پروژه"
+            steps={lifecycleSteps}
+            nextAction={nextStep}
+          />
+        );
+      })()}
 
       {/* Project Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

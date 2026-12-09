@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseState } from './types';
 import { createSeedDatabase } from './seed';
+import { createDefaultBimLibrary } from './bimLibrary';
+import { createDefaultCoordinateSystem } from './bimCoordinates';
 
 const DATA_DIR = path.resolve(process.cwd(), '.jointwork-data');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
@@ -103,6 +105,13 @@ export function readUploadedBuffer(storageKey: string): Buffer | null {
  */
 function hydrateMissingCollections(raw: Partial<DatabaseState>): DatabaseState {
   const seed = createSeedDatabase();
+  const projects = raw.projects ?? seed.projects;
+  const bimLibraries = { ...(raw.bimLibraries ?? {}) };
+  const bimCoordinateSystems = { ...(raw.bimCoordinateSystems ?? {}) };
+  for (const p of projects) {
+    if (!bimLibraries[p.id]) bimLibraries[p.id] = createDefaultBimLibrary(p.id);
+    if (!bimCoordinateSystems[p.id]) bimCoordinateSystems[p.id] = createDefaultCoordinateSystem(p.id);
+  }
   return {
     ...seed,
     ...raw,
@@ -117,6 +126,8 @@ function hydrateMissingCollections(raw: Partial<DatabaseState>): DatabaseState {
     costEstimates: raw.costEstimates ?? seed.costEstimates,
     delayInvestigations: raw.delayInvestigations ?? seed.delayInvestigations,
     activityEvents: raw.activityEvents ?? seed.activityEvents,
+    bimLibraries,
+    bimCoordinateSystems,
   };
 }
 

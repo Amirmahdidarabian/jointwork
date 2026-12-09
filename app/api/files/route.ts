@@ -8,7 +8,19 @@ function detectFileType(fileName: string): ProjectFile['fileType'] {
   if (lower.endsWith('.ifc')) return 'IFC';
   if (lower.endsWith('.pdf')) return 'PDF';
   if (lower.endsWith('.dwg') || lower.endsWith('.dxf')) return 'DWG';
-  if (lower.endsWith('.glb') || lower.endsWith('.gltf') || lower.endsWith('.obj') || lower.endsWith('.fbx')) return '3D';
+  if (
+    lower.endsWith('.glb') ||
+    lower.endsWith('.gltf') ||
+    lower.endsWith('.obj') ||
+    lower.endsWith('.fbx') ||
+    lower.endsWith('.rvt') ||
+    lower.endsWith('.rfa') ||
+    lower.endsWith('.pln') ||
+    lower.endsWith('.pla') ||
+    lower.endsWith('.bpn') ||
+    lower.endsWith('.bimx')
+  )
+    return '3D';
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) return 'XLSX';
   if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) return 'IMAGE';
   if (lower.endsWith('.mp3') || lower.endsWith('.wav') || lower.endsWith('.webm') || lower.endsWith('.m4a')) return 'AUDIO';
@@ -36,13 +48,13 @@ export async function POST(req: NextRequest) {
     }
 
     const buf = Buffer.from(await file.arrayBuffer());
-    if (buf.length > 30 * 1024 * 1024) {
-      return NextResponse.json({ error: 'حجم فایل نباید بیشتر از ۳۰ مگابایت باشد.' }, { status: 400 });
+    const fileType = detectFileType(file.name);
+    if (fileType !== 'IFC' && fileType !== '3D' && buf.length > 50 * 1024 * 1024) {
+      return NextResponse.json({ error: 'حجم فایل اسناد عمومی نباید بیشتر از ۵۰ مگابایت باشد.' }, { status: 400 });
     }
 
     const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'bin';
     const storageKey = saveUploadedBuffer(`doc_${Date.now()}.${ext}`, buf);
-    const fileType = detectFileType(file.name);
 
     const saved = await mutateDatabase((db) => {
       const now = new Date().toISOString();

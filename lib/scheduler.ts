@@ -393,3 +393,106 @@ export function previewScheduleChange(params: {
 
   return { preview, updatedTasks: afterRecalc.tasks };
 }
+
+export interface CriticalPathMetrics {
+  taskId: string;
+  earlyStart: number;
+  earlyFinish: number;
+  lateStart: number;
+  lateFinish: number;
+  totalFloatDays: number;
+  isCritical: boolean;
+}
+
+/**
+ * Deterministic Primavera-grade Critical Path Method (CPM) backward-pass calculator.
+ * Computes Total Float (in Iranian workdays) and identifies zero/negative-float critical tasks.
+ */
+export function computeCriticalPath(tasks: Task[]): Map<string, CriticalPathMetrics> {
+  const result = new Map<string, CriticalPathMetrics>();
+  if (tasks.length === 0) return result;
+
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const projectStart = tasks.reduce(
+    (min, t) => (t.startDate < min ? t.startDate : min),
+    tasks[0].startDate
+  );
+
+  const esMap = new Map<string, number>();
+  const efMap = new Map<string, number>();
+  const succMap = new Map<string, string[]>();
+  const inDeg = new Map<string, number>();
+
+  for (const t of tasks) {
+    const dur = Math.max(1, t.durationDays);
+    const es = Math.max(0, diffWorkdays(projectStart, t.startDate));
+    esMap.set(t.id, es);
+    efMap.set(t.id, es + dur);
+    succMap.set(t.id, []);
+    inDeg.set(t.id, 0);
+  }
+
+  for (const t of tasks) {
+    for (const dep of t.dependencyIds) {
+      if (!byId.has(dep)) continue;
+      succMap.get(dep)!.push(t.id);
+      inDeg.set(t.id, (inDeg.get(t.id) ?? 0) + 1);
+    }
+  }
+
+  const queue: string[] = [];
+  for (const [id, deg] of inDeg.entries()) {
+    if (deg === 0) queue.push(id);
+  }
+  const topo: string[] = [];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    topo.push(cur);
+    for (const nxt of succMap.get(cur) ?? []) {
+      const nextDeg = (inDeg.get(nxt) ?? 1) - 1;
+      inDeg.set(nxt, nextDeg);
+      if (nextDeg === 0) queue.push(nxt);
+    }
+  }
+  // Append any remaining nodes defensively if a cycle ever existed
+  for (const t of tasks) {
+    if (!topo.includes(t.id)) topo.push(t.id);
+  }
+
+  let projectFinish = 0;
+  for (const ef of efMap.values()) {
+    if (ef > projectFinish) projectFinish = ef;
+  }
+
+  const lsMap = new Map<string, number>();
+  const lfMap = new Map<string, number>();
+
+  for (let i = topo.length - 1; i >= 0; i--) {
+    const id = topo[i];
+    const t = byId.get(id)!;
+    const dur = Math.max(1, t.durationDays);
+    const succs = succMap.get(id) ?? [];
+    let lf = projectFinish;
+    if (succs.length > 0) {
+      lf = Math.min(...succs.map((sid) => lsMap.get(sid) ?? projectFinish));
+    }
+    const ls = lf - dur;
+    lfMap.set(id, lf);
+    lsMap.set(id, ls);
+
+    const es = esMap.get(id) ?? 0;
+    const ef = efMap.get(id) ?? dur;
+    const totalFloatDays = ls - es;
+    result.set(id, {
+      taskId: id,
+      earlyStart: es,
+      earlyFinish: ef,
+      lateStart: ls,
+      lateFinish: lf,
+      totalFloatDays,
+      isCritical: totalFloatDays <= 0,
+    });
+  }
+
+  return result;
+}

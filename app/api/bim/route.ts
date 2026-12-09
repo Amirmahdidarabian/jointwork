@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'crypto';
 import ExcelJS from 'exceljs';
 import { requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase, saveUploadedBuffer } from '@/lib/db';
@@ -9,8 +10,24 @@ import {
   getDefaultBimSheets,
   parseBimSourceFile,
 } from '@/lib/bim';
+import {
+  buildSanitizedFavorite,
+  canDeleteElementType,
+  createDefaultBimLibrary,
+  isLayerLockedForElement,
+  publishTypeAndSyncInstances,
+  type BimElementType,
+  type BimLibraryCategory,
+  type BimSavedView,
+} from '@/lib/bimLibrary';
+import {
+  createDefaultCoordinateSystem,
+  solveTwoPointSurveyAlignment,
+  type Vec3,
+} from '@/lib/bimCoordinates';
 import type {
   BimElementQuantity,
+  BimImportValidationReport,
   BimModelVersion,
   ChangeCostEstimate,
   ConstructionStage,
@@ -125,8 +142,9 @@ export async function POST(req: NextRequest) {
     }
 
     const buf = Buffer.from(await file.arrayBuffer());
-    if (buf.length > 40 * 1024 * 1024) {
-      return NextResponse.json({ error: 'حجم فایل نباید بیشتر از ۴۰ مگابایت باشد.' }, { status: 400 });
+    // Keep lightweight cap only for spreadsheet rate catalogs; BIM models (.ifc/.rvt/.pln/etc.) have NO 40MB size limit
+    if (action === 'import_catalog' && buf.length > 50 * 1024 * 1024) {
+      return NextResponse.json({ error: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.' }, { status: 400 });
     }
 
     const now = new Date().toISOString();
@@ -232,10 +250,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ catalog }, { status: 201 });
     }
 
-    // Action: upload_ifc / upload_bim (supports IFC, Revit, ArchiCAD)
+    // Action: upload_ifc / upload_bim (honest validation: accepts IFC; native RVT/PLN rejected with export guidance)
     const lowerName = file.name.toLowerCase();
-    const isSupportedBim =
-      lowerName.endsWith('.ifc') ||
+    const isNativeUnsupported =
       lowerName.endsWith('.rvt') ||
       lowerName.endsWith('.rfa') ||
       lowerName.endsWith('.pln') ||
@@ -243,11 +260,13 @@ export async function POST(req: NextRequest) {
       lowerName.endsWith('.bpn') ||
       lowerName.endsWith('.bimx');
 
-    if (!isSupportedBim) {
+    const fullSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+
+    if (!lowerName.endsWith('.ifc') && !isNativeUnsupported) {
       return NextResponse.json(
         {
           error:
-            'فرمت فایل پشتیبانی نمی‌شود. لطفاً فایل IFC (.ifc)، Revit (.rvt, .rfa) یا ArchiCAD (.pln, .pla, .bpn, .bimx) بارگذاری کنید.',
+            'فرمت فایل پشتیبانی نمی‌شود. برای ورود دقیق و قابل ممیزی مدل، فایل استاندارد IFC (.ifc) بارگذاری کنید.',
         },
         { status: 400 }
       );
@@ -286,6 +305,8 @@ export async function POST(req: NextRequest) {
             ];
             const ifcType = String(el.ifcType || 'IfcWall').slice(0, 40);
             const calc = computeElementTakeoffValue(ifcType, dims);
+            const rawRot = Number(el.rotationY);
+            const rotationY = Number.isFinite(rawRot) ? Math.round(rawRot * 10000) / 10000 : 0;
             return {
               globalId: String(el.globalId || `EL_${Date.now()}_${idx}`).slice(0, 64),
               expressId: Number.isFinite(Number(el.expressId)) ? Number(el.expressId) : idx + 1,
@@ -297,8 +318,23 @@ export async function POST(req: NextRequest) {
               normalizedUnit: el.normalizedUnit || calc.normalizedUnit,
               value: Number.isFinite(Number(el.value)) && Number(el.value) >= 0 ? Number(el.value) : calc.value,
               source: el.source || 'ifc_model',
+              originKind: 'ifc_reference',
+              layerId: 'lyr_ifc_ref',
+              layerName: 'مرجع IFC (فقط‌خواندنی)',
               position: pos,
               dimensions: dims,
+              rotationY,
+              typeCode: el.typeCode ? String(el.typeCode).slice(0, 24) : undefined,
+              material: el.material ? String(el.material).slice(0, 80) : undefined,
+              psets: el.psets
+                ? {
+                    isExternal: typeof el.psets.isExternal === 'boolean' ? el.psets.isExternal : undefined,
+                    loadBearing: typeof el.psets.loadBearing === 'boolean' ? el.psets.loadBearing : undefined,
+                    fireRating: el.psets.fireRating ? String(el.psets.fireRating).slice(0, 32) : undefined,
+                    acousticRating: el.psets.acousticRating ? String(el.psets.acousticRating).slice(0, 32) : undefined,
+                    reference: el.psets.reference ? String(el.psets.reference).slice(0, 32) : undefined,
+                  }
+                : undefined,
             };
           });
         }
@@ -314,6 +350,7 @@ export async function POST(req: NextRequest) {
     let sourceSoftware: string | undefined;
     let importNotice: string | undefined;
     let sheets = getDefaultBimSheets(modelName);
+    let validationReport: BimImportValidationReport | undefined;
 
     // Optional external IfcOpenShell/IfcDiff worker if configured (IFC only)
     if (lowerName.endsWith('.ifc') && process.env.IFC_WORKER_URL && process.env.IFC_WORKER_URL.trim().length > 8) {
@@ -330,7 +367,12 @@ export async function POST(req: NextRequest) {
             elements?: BimElementQuantity[];
           };
           if (Array.isArray(wJson.elements) && wJson.elements.length > 0) {
-            extractedElements = wJson.elements;
+            extractedElements = wJson.elements.map((el) => ({
+              ...el,
+              originKind: 'ifc_reference',
+              layerId: el.layerId || 'lyr_ifc_ref',
+              layerName: el.layerName || 'مرجع IFC (فقط‌خواندنی)',
+            }));
             schemaVersion = wJson.schemaVersion || 'IFC4';
             processingEngine = 'ifc_openshell_worker';
             sourceFormat = 'ifc';
@@ -343,9 +385,19 @@ export async function POST(req: NextRequest) {
     }
 
     if (extractedElements.length === 0) {
-      const parsed = parseBimSourceFile(file.name, buf, sanitizedClientElements);
+      // Slice safely to 24MB for text/header inspection so very large models never overflow string allocation
+      const inspectBuf = buf.length > 24 * 1024 * 1024 ? buf.subarray(0, 24 * 1024 * 1024) : buf;
+      const parsed = parseBimSourceFile(file.name, inspectBuf, sanitizedClientElements);
+      validationReport = {
+        ...parsed.validationReport,
+        checksumSha256: fullSha256,
+        byteLength: buf.length,
+      };
       if (parsed.error) {
-        return NextResponse.json({ error: parsed.error }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error, validationReport },
+          { status: 400 }
+        );
       }
       extractedElements = parsed.elements;
       schemaVersion = clientSchema || parsed.schemaVersion;
@@ -427,6 +479,9 @@ export async function POST(req: NextRequest) {
         sourceFormat,
         sourceSoftware,
         importNotice,
+        checksumSha256: fullSha256,
+        byteLength: buf.length,
+        validationReport,
         sheets,
         fileId: projFile.id,
         fileName: file.name,
@@ -474,16 +529,39 @@ export async function POST(req: NextRequest) {
     action?:
       | 'manual_quantity_correction'
       | 'save_edited_version'
+      | 'create_blank_model'
       | 'confirm_catalog'
       | 'add_custom_rate'
       | 'save_mapping'
-      | 'calculate_cost_estimate';
+      | 'calculate_cost_estimate'
+      | 'library_create_type'
+      | 'library_duplicate_type'
+      | 'library_save_type_draft'
+      | 'library_publish_type'
+      | 'library_archive_type'
+      | 'library_delete_type'
+      | 'library_save_favorite'
+      | 'library_delete_favorite'
+      | 'library_toggle_layer_lock'
+      | 'library_save_view'
+      | 'library_delete_view'
+      | 'coordinates_update_project_origin'
+      | 'coordinates_update_survey'
+      | 'coordinates_rollback';
     projectId?: string;
     // Save edited BIM version
     baseVersionId?: string;
     modelName?: string;
     versionNote?: string;
     elements?: BimElementQuantity[];
+    stories?: Array<{
+      id?: string;
+      index?: number;
+      name?: string;
+      elevation?: number;
+      heightToNext?: number;
+      visible?: boolean;
+    }>;
     // Manual quantity correction
     versionId?: string;
     globalId?: string;
@@ -515,6 +593,44 @@ export async function POST(req: NextRequest) {
     installedRatio?: number;
     focusGlobalIds?: string[];
     submitForApproval?: boolean;
+    // Element Library payloads
+    typeId?: string;
+    name?: string;
+    category?: BimLibraryCategory;
+    templateId?: string;
+    materialId?: string;
+    compositeId?: string;
+    profileId?: string;
+    defaultLayerId?: string;
+    thicknessM?: number;
+    heightM?: number;
+    widthM?: number;
+    fireRating?: string;
+    isExternal?: boolean;
+    loadBearing?: boolean;
+    favoriteId?: string;
+    baseOffsetM?: number;
+    referenceLine?: 'center' | 'outer' | 'inner' | 'core_outer' | 'core_inner';
+    geometryMethod?: 'single' | 'chained' | 'rectangle';
+    layerId?: string;
+    locked?: boolean;
+    savedView?: Omit<BimSavedView, 'id' | 'projectId' | 'createdBy' | 'createdAt'>;
+    savedViewId?: string;
+    // Coordinate System & Survey payloads
+    expectedRevision?: number;
+    internalAnchor?: Vec3;
+    targetSurvey?: Vec3;
+    secondInternalPoint?: Vec3;
+    secondSurveyPoint?: Vec3;
+    rotationDeg?: number;
+    scale?: number;
+    horizontalCrs?: string;
+    verticalDatum?: string;
+    verticalStatus?: 'known' | 'assumed' | 'unspecified';
+    toleranceMeters?: number;
+    sourceNote?: string;
+    note?: string;
+    targetRevision?: number;
   };
 
   if (!body.projectId || !body.action) {
@@ -573,8 +689,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ bimVersion: updated });
   }
 
-  if (body.action === 'save_edited_version') {
-    if (!Array.isArray(body.elements) || body.elements.length === 0) {
+  if (body.action === 'save_edited_version' || body.action === 'create_blank_model') {
+    const isBlankCreate = body.action === 'create_blank_model';
+    if (!Array.isArray(body.elements) || (!isBlankCreate && body.elements.length === 0)) {
       return NextResponse.json(
         { error: 'حداقل یک عنصر BIM برای ذخیره نسخه ویرایش‌شده الزامی است.' },
         { status: 400 }
@@ -603,6 +720,8 @@ export async function POST(req: NextRequest) {
       ];
       const ifcType = String(el.ifcType || 'IfcWall').slice(0, 40);
       const calc = computeElementTakeoffValue(ifcType, dims);
+      const rawRot = Number(el.rotationY);
+      const rotationY = Number.isFinite(rawRot) ? Math.round(rawRot * 10000) / 10000 : 0;
       return {
         globalId: String(el.globalId || `EDIT_${Date.now()}_${idx}`).slice(0, 64),
         expressId: Number.isFinite(Number(el.expressId)) ? Number(el.expressId) : 900 + idx,
@@ -614,16 +733,97 @@ export async function POST(req: NextRequest) {
         normalizedUnit: el.normalizedUnit || calc.normalizedUnit,
         value: Number.isFinite(Number(el.value)) && Number(el.value) >= 0 ? Math.round(Number(el.value) * 100) / 100 : calc.value,
         source: el.source || 'geometry_derived',
+        originKind: el.originKind === 'ifc_reference' ? 'ifc_reference' : 'native',
+        layerId: el.layerId ? String(el.layerId).slice(0, 40) : undefined,
+        typeId: el.typeId ? String(el.typeId).slice(0, 60) : undefined,
+        typeRevision: Number.isFinite(Number(el.typeRevision)) ? Number(el.typeRevision) : undefined,
+        typeRevisionPolicy: el.typeRevisionPolicy === 'pinned' ? 'pinned' : el.typeRevisionPolicy === 'follow_type' ? 'follow_type' : undefined,
+        ifcExportedValue: Number.isFinite(Number(el.ifcExportedValue)) ? Number(el.ifcExportedValue) : undefined,
+        ifcQuantitySet: el.ifcQuantitySet ? String(el.ifcQuantitySet).slice(0, 60) : undefined,
+        ifcQuantityName: el.ifcQuantityName ? String(el.ifcQuantityName).slice(0, 60) : undefined,
+        geometryDerivedValue: Number.isFinite(Number(el.geometryDerivedValue)) ? Number(el.geometryDerivedValue) : undefined,
+        geometryMethod: el.geometryMethod ? String(el.geometryMethod).slice(0, 60) : undefined,
+        quantityDiscrepancy: Number.isFinite(Number(el.quantityDiscrepancy)) ? Number(el.quantityDiscrepancy) : undefined,
+        polygon2D: Array.isArray(el.polygon2D) ? el.polygon2D.slice(0, 64) : undefined,
+        holes2D: Array.isArray(el.holes2D) ? el.holes2D.slice(0, 12) : undefined,
         position: pos,
         dimensions: dims,
+        rotationY,
+        compositeId: el.compositeId ? String(el.compositeId).slice(0, 40) : undefined,
+        layerName: el.layerName ? String(el.layerName).slice(0, 60) : undefined,
+        baseOffset: Number.isFinite(Number(el.baseOffset))
+          ? Math.max(-5, Math.min(5, Math.round(Number(el.baseOffset) * 100) / 100))
+          : undefined,
+        topLinkedStory: el.topLinkedStory ? String(el.topLinkedStory).slice(0, 60) : undefined,
+        typeCode: el.typeCode ? String(el.typeCode).slice(0, 24) : undefined,
+        material: el.material ? String(el.material).slice(0, 80) : undefined,
+        psets: el.psets
+          ? {
+              isExternal: typeof el.psets.isExternal === 'boolean' ? el.psets.isExternal : undefined,
+              loadBearing: typeof el.psets.loadBearing === 'boolean' ? el.psets.loadBearing : undefined,
+              fireRating: el.psets.fireRating ? String(el.psets.fireRating).slice(0, 32) : undefined,
+              acousticRating: el.psets.acousticRating ? String(el.psets.acousticRating).slice(0, 32) : undefined,
+              reference: el.psets.reference ? String(el.psets.reference).slice(0, 32) : undefined,
+            }
+          : undefined,
       };
     });
 
-    const created = await mutateDatabase((db) => {
+    const rawStories = Array.isArray((body as { stories?: unknown }).stories)
+      ? ((body as { stories?: Array<Record<string, unknown>> }).stories ?? []).slice(0, 30)
+      : undefined;
+    const sanitizedStories = rawStories
+      ? rawStories.map((st, idx) => ({
+          id: String(st.id || `st_${idx}`).slice(0, 32),
+          index: Number.isFinite(Number(st.index)) ? Number(st.index) : idx,
+          name: String(st.name || `طبقه ${idx + 1}`).slice(0, 60),
+          elevation: Number.isFinite(Number(st.elevation))
+            ? Math.max(-50, Math.min(200, Math.round(Number(st.elevation) * 100) / 100))
+            : idx * 3.2,
+          heightToNext: Number.isFinite(Number(st.heightToNext))
+            ? Math.max(2, Math.min(10, Math.round(Number(st.heightToNext) * 100) / 100))
+            : 3.2,
+          visible: st.visible !== false,
+        }))
+      : undefined;
+
+    const result = await mutateDatabase((db) => {
       const baseVer =
         db.bimVersions.find(
           (v) => v.id === body.baseVersionId && v.projectId === body.projectId
         ) || db.bimVersions.find((v) => v.projectId === body.projectId);
+
+      // Server-side Layer Lock & IFC Reference immutability enforcement
+      const projLib = db.bimLibraries?.[body.projectId!] || createDefaultBimLibrary(body.projectId!);
+      if (!isBlankCreate && baseVer) {
+        const nextById = new Map(sanitizedElements.map((e) => [e.globalId, e]));
+        const prevById = new Map(baseVer.elements.map((e) => [e.globalId, e]));
+        const elementChanged = (a: BimElementQuantity, b: BimElementQuantity) =>
+          a.name !== b.name ||
+          a.storey !== b.storey ||
+          a.material !== b.material ||
+          Math.abs(a.value - b.value) > 0.01 ||
+          Math.abs((a.rotationY ?? 0) - (b.rotationY ?? 0)) > 0.001 ||
+          a.position.some((v, i) => Math.abs(v - b.position[i]) > 0.005) ||
+          a.dimensions.some((v, i) => Math.abs(v - b.dimensions[i]) > 0.005);
+
+        for (const prev of baseVer.elements) {
+          const lockCheck = isLayerLockedForElement(prev, projLib.layers);
+          if (!lockCheck.locked) continue;
+          const next = nextById.get(prev.globalId);
+          if (!next || elementChanged(prev, next)) {
+            return { lockedError: lockCheck.reason || 'ویرایش روی لایه قفل‌شده یا مرجع IFC مجاز نیست.' };
+          }
+        }
+        for (const next of sanitizedElements) {
+          if (!prevById.has(next.globalId)) {
+            const lockCheck = isLayerLockedForElement(next, projLib.layers);
+            if (lockCheck.locked) {
+              return { lockedError: lockCheck.reason || 'افزودن عنصر روی لایه قفل‌شده مجاز نیست.' };
+            }
+          }
+        }
+      }
 
       const discipline: DisciplineKey = baseVer?.discipline || 'architecture';
       const existingVersions = db.bimVersions.filter(
@@ -645,8 +845,12 @@ export async function POST(req: NextRequest) {
         status: 'ready',
         processingEngine: baseVer?.processingEngine || 'web_ifc',
         sourceFormat: baseVer?.sourceFormat || 'ifc',
-        sourceSoftware: baseVer?.sourceSoftware || 'Jointwork 3D BIM Editor',
+        sourceSoftware: baseVer?.sourceSoftware || 'Jointwork BIM Workbench',
+        checksumSha256: baseVer?.checksumSha256,
+        byteLength: baseVer?.byteLength,
+        validationReport: baseVer?.validationReport,
         sheets: baseVer?.sheets || getDefaultBimSheets(modelName),
+        stories: sanitizedStories || baseVer?.stories,
         fileId: baseVer?.fileId || '',
         fileName: baseVer?.fileName || `${modelName}-v${nextNum}.ifc`,
         schemaVersion: baseVer?.schemaVersion || 'IFC4',
@@ -679,14 +883,17 @@ export async function POST(req: NextRequest) {
         verificationStatus: 'verified',
         referenceType: 'bim',
         referenceId: newVer.id,
-        detail: `${sanitizedElements.length} عنصر در ویرایشگر سه‌بعدی ذخیره شد.`,
+        detail: `${sanitizedElements.length} عنصر در میزکار BIM ذخیره شد.`,
         createdAt: now,
       });
 
-      return newVer;
+      return { bimVersion: newVer };
     });
 
-    return NextResponse.json({ bimVersion: created }, { status: 201 });
+    if ('lockedError' in result) {
+      return NextResponse.json({ error: result.lockedError }, { status: 423 });
+    }
+    return NextResponse.json({ bimVersion: result.bimVersion }, { status: 201 });
   }
 
   if (body.action === 'confirm_catalog') {
@@ -918,6 +1125,440 @@ export async function POST(req: NextRequest) {
       });
 
       return { estimate: est };
+    });
+
+    if ('error' in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
+    return NextResponse.json(outcome);
+  }
+
+  /* ================= ELEMENT LIBRARY & LAYERS ================= */
+  if (
+    body.action === 'library_create_type' ||
+    body.action === 'library_duplicate_type' ||
+    body.action === 'library_save_type_draft' ||
+    body.action === 'library_publish_type' ||
+    body.action === 'library_archive_type' ||
+    body.action === 'library_delete_type' ||
+    body.action === 'library_save_favorite' ||
+    body.action === 'library_delete_favorite' ||
+    body.action === 'library_toggle_layer_lock' ||
+    body.action === 'library_save_view' ||
+    body.action === 'library_delete_view'
+  ) {
+    const pid = body.projectId!;
+    const outcome = await mutateDatabase((db) => {
+      if (!db.bimLibraries) db.bimLibraries = {};
+      if (!db.bimLibraries[pid]) db.bimLibraries[pid] = createDefaultBimLibrary(pid);
+      const lib = db.bimLibraries[pid];
+      const latestVer = db.bimVersions.find((v) => v.projectId === pid);
+
+      if (body.action === 'library_create_type') {
+        const name = (body.name || '').trim().slice(0, 120);
+        const category = body.category || 'wall';
+        if (!name) return { error: 'نام تیپ المان الزامی است.', status: 400 as const };
+        const tpl = lib.templates.find((t) => t.id === body.templateId) || lib.templates.find((t) => t.category === category)!;
+        const thicknessM = Math.max(tpl.constraints.minThicknessM, Math.min(tpl.constraints.maxThicknessM, Number(body.thicknessM) || 0.2));
+        const heightM = Math.max(tpl.constraints.minHeightM, Math.min(tpl.constraints.maxHeightM, Number(body.heightM) || 3.0));
+        const newType: BimElementType = {
+          id: `type_${Date.now().toString(36)}`,
+          projectId: pid,
+          code: (body.code || `${category.slice(0, 2).toUpperCase()}-${lib.types.length + 1}`).trim().slice(0, 24),
+          name,
+          category,
+          templateId: tpl.id,
+          status: 'draft',
+          revision: 1,
+          authorId: access.user.id,
+          updatedAt: now,
+          materialId: body.materialId || lib.materials[0]?.id || 'mat_concrete_c30',
+          compositeId: body.compositeId,
+          profileId: body.profileId,
+          defaultLayerId: body.defaultLayerId || 'lyr_wall_ext',
+          defaultParams: {
+            thicknessM,
+            heightM,
+            widthM: body.widthM ? Math.max(0.1, Number(body.widthM)) : undefined,
+            referenceLine: body.referenceLine || 'center',
+            fireRating: body.fireRating?.slice(0, 24) || 'REI 90',
+            isExternal: Boolean(body.isExternal),
+            loadBearing: Boolean(body.loadBearing),
+          },
+        };
+        lib.types.unshift(newType);
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_lib`,
+          projectId: pid,
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'bim_updated',
+          title: 'ایجاد تیپ جدید در کتابخانه المان‌ها',
+          referenceLabel: `${newType.code} — ${newType.name}`,
+          afterValue: 'پیش‌نویس (نسخه ۱)',
+          createdAt: now,
+        });
+        return { library: lib, elementType: newType };
+      }
+
+      if (body.action === 'library_duplicate_type') {
+        const src = lib.types.find((t) => t.id === body.typeId);
+        if (!src) return { error: 'تیپ مبدا برای تکثیر یافت نشد.', status: 404 as const };
+        const copy: BimElementType = {
+          ...src,
+          id: `type_${Date.now().toString(36)}_dup`,
+          code: `${src.code}-COPY`.slice(0, 24),
+          name: (body.name?.trim() || `${src.name} (کپی)`).slice(0, 120),
+          status: 'draft',
+          revision: 1,
+          authorId: access.user.id,
+          updatedAt: now,
+          defaultParams: { ...src.defaultParams },
+          draftPatch: undefined,
+        };
+        lib.types.unshift(copy);
+        return { library: lib, elementType: copy };
+      }
+
+      if (body.action === 'library_save_type_draft') {
+        const target = lib.types.find((t) => t.id === body.typeId);
+        if (!target) return { error: 'تیپ المان یافت نشد.', status: 404 as const };
+        target.draftPatch = {
+          name: body.name?.trim() || target.draftPatch?.name || target.name,
+          thicknessM: body.thicknessM !== undefined ? Math.max(0.05, Number(body.thicknessM)) : target.draftPatch?.thicknessM ?? target.defaultParams.thicknessM,
+          heightM: body.heightM !== undefined ? Math.max(0.08, Number(body.heightM)) : target.draftPatch?.heightM ?? target.defaultParams.heightM,
+          widthM: body.widthM !== undefined ? Math.max(0.1, Number(body.widthM)) : target.draftPatch?.widthM ?? target.defaultParams.widthM,
+          materialId: body.materialId || target.draftPatch?.materialId || target.materialId,
+          compositeId: body.compositeId ?? target.draftPatch?.compositeId ?? target.compositeId,
+          profileId: body.profileId ?? target.draftPatch?.profileId ?? target.profileId,
+          defaultLayerId: body.defaultLayerId || target.draftPatch?.defaultLayerId || target.defaultLayerId,
+          fireRating: body.fireRating ?? target.draftPatch?.fireRating ?? target.defaultParams.fireRating,
+          editedBy: access.user.id,
+          editedAt: now,
+        };
+        target.updatedAt = now;
+        return { library: lib, elementType: target };
+      }
+
+      if (body.action === 'library_publish_type') {
+        const idx = lib.types.findIndex((t) => t.id === body.typeId);
+        if (idx < 0) return { error: 'تیپ المان یافت نشد.', status: 404 as const };
+        const synced = publishTypeAndSyncInstances(
+          lib.types[idx],
+          latestVer?.elements || [],
+          access.user.id,
+          now
+        );
+        lib.types[idx] = synced.publishedType;
+        if (latestVer && synced.updatedCount > 0) {
+          latestVer.elements = synced.updatedElements;
+        }
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_pub`,
+          projectId: pid,
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'bim_updated',
+          title: 'انتشار نسخه جدید تیپ المان BIM',
+          referenceLabel: `${synced.publishedType.code} (نسخه ${synced.publishedType.revision})`,
+          afterValue: `${synced.updatedCount} نمونه پیرو به‌روزرسانی شد، ${synced.pinnedSkippedCount} نمونه قفل‌شده بدون تغییر ماند.`,
+          createdAt: now,
+        });
+        return {
+          library: lib,
+          elementType: synced.publishedType,
+          bimVersion: latestVer || null,
+          updatedCount: synced.updatedCount,
+          pinnedSkippedCount: synced.pinnedSkippedCount,
+        };
+      }
+
+      if (body.action === 'library_archive_type') {
+        const target = lib.types.find((t) => t.id === body.typeId);
+        if (!target) return { error: 'تیپ المان یافت نشد.', status: 404 as const };
+        target.status = target.status === 'archived' ? 'published' : 'archived';
+        target.updatedAt = now;
+        return { library: lib, elementType: target };
+      }
+
+      if (body.action === 'library_delete_type') {
+        const targetIdx = lib.types.findIndex((t) => t.id === body.typeId);
+        if (targetIdx < 0) return { error: 'تیپ المان یافت نشد.', status: 404 as const };
+        const allProjectEls = db.bimVersions
+          .filter((v) => v.projectId === pid)
+          .flatMap((v) => v.elements);
+        const check = canDeleteElementType(body.typeId!, allProjectEls);
+        if (!check.allowed) {
+          return { error: check.reason || 'این تیپ در مدل ارجاع دارد و قابل حذف نیست.', status: 409 as const };
+        }
+        lib.types.splice(targetIdx, 1);
+        return { library: lib };
+      }
+
+      if (body.action === 'library_save_favorite') {
+        const typeDef = lib.types.find((t) => t.id === body.typeId);
+        if (!typeDef) return { error: 'تیپ انتخابی برای ذخیره مورد دلخواه یافت نشد.', status: 404 as const };
+        const fav = buildSanitizedFavorite({
+          projectId: pid,
+          ownerId: access.user.id,
+          name: body.name || `دلخواه — ${typeDef.name}`,
+          typeDef,
+          baseOffsetM: body.baseOffsetM,
+          referenceLine: body.referenceLine,
+          geometryMethod: body.geometryMethod,
+        });
+        lib.favorites.unshift(fav);
+        return { library: lib, favorite: fav };
+      }
+
+      if (body.action === 'library_delete_favorite') {
+        lib.favorites = lib.favorites.filter((f) => f.id !== body.favoriteId);
+        return { library: lib };
+      }
+
+      if (body.action === 'library_toggle_layer_lock') {
+        const layer = lib.layers.find((l) => l.id === body.layerId);
+        if (!layer) return { error: 'لایه یافت نشد.', status: 404 as const };
+        if (layer.id === 'lyr_ifc_ref') {
+          return { error: 'لایه «مرجع IFC (فقط‌خواندنی)» همواره قفل باقی می‌ماند.', status: 403 as const };
+        }
+        layer.locked = typeof body.locked === 'boolean' ? body.locked : !layer.locked;
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_lyr`,
+          projectId: pid,
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'bim_updated',
+          title: layer.locked ? 'قفل کردن لایه BIM' : 'باز کردن قفل لایه BIM',
+          referenceLabel: layer.name,
+          afterValue: layer.locked ? 'قفل‌شده (سمت سرور)' : 'قابل ویرایش',
+          createdAt: now,
+        });
+        return { library: lib, layer };
+      }
+
+      if (body.action === 'library_save_view') {
+        if (!body.savedView?.name?.trim()) {
+          return { error: 'نام نمای ذخیره‌شده الزامی است.', status: 400 as const };
+        }
+        const sv: BimSavedView = {
+          id: `sview_${Date.now().toString(36)}`,
+          projectId: pid,
+          name: body.savedView.name.trim().slice(0, 80),
+          viewMode: body.savedView.viewMode || '3d',
+          activeStorey: body.savedView.activeStorey || 'طبقه همکف',
+          detailLevel: body.savedView.detailLevel || 'detail',
+          hiddenLayerIds: Array.isArray(body.savedView.hiddenLayerIds) ? body.savedView.hiddenLayerIds : [],
+          sectionActive: Boolean(body.savedView.sectionActive),
+          sectionAxis: body.savedView.sectionAxis || 'y',
+          sectionOffset: Number.isFinite(Number(body.savedView.sectionOffset)) ? Number(body.savedView.sectionOffset) : 2.2,
+          createdBy: access.user.id,
+          createdAt: now,
+        };
+        lib.savedViews.unshift(sv);
+        return { library: lib, savedView: sv };
+      }
+
+      if (body.action === 'library_delete_view') {
+        lib.savedViews = lib.savedViews.filter((v) => v.id !== body.savedViewId);
+        return { library: lib };
+      }
+
+      return { error: 'عملیات کتابخانه نامعتبر است.', status: 400 as const };
+    });
+
+    if ('error' in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
+    return NextResponse.json(outcome);
+  }
+
+  /* ================= SURVEY & PROJECT COORDINATE SYSTEM ================= */
+  if (
+    body.action === 'coordinates_update_project_origin' ||
+    body.action === 'coordinates_update_survey' ||
+    body.action === 'coordinates_rollback'
+  ) {
+    const pid = body.projectId!;
+    const isVec3 = (v: unknown): v is Vec3 =>
+      Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
+
+    const outcome = await mutateDatabase((db) => {
+      if (!db.bimCoordinateSystems) db.bimCoordinateSystems = {};
+      if (!db.bimCoordinateSystems[pid]) db.bimCoordinateSystems[pid] = createDefaultCoordinateSystem(pid);
+      const cs = db.bimCoordinateSystems[pid];
+
+      // Optimistic concurrency check
+      if (
+        typeof body.expectedRevision === 'number' &&
+        body.expectedRevision !== cs.revision
+      ) {
+        return {
+          error: `نسخه دستگاه مختصات تغییر کرده است (نسخه فعلی سرور: ${cs.revision}). لطفاً صفحه را تازه‌سازی و مجدداً بررسی کنید.`,
+          status: 409 as const,
+        };
+      }
+
+      if (body.action === 'coordinates_update_project_origin') {
+        if (!isVec3(body.internalAnchor)) {
+          return { error: 'مختصات نقطه مبنای داخلی معتبر نیست.', status: 400 as const };
+        }
+        const rot = Number(body.rotationDeg ?? 0);
+        if (!Number.isFinite(rot)) {
+          return { error: 'زاویه شمال پروژه معتبر نیست.', status: 400 as const };
+        }
+        const nextRev = cs.revision + 1;
+        cs.revision = nextRev;
+        cs.projectOrigin = {
+          internalAnchor: [body.internalAnchor[0], body.internalAnchor[1], body.internalAnchor[2]],
+          rotationDeg: rot,
+          revision: nextRev,
+          updatedBy: access.user.id,
+          updatedAt: now,
+          note: (body.note || 'تنظیم نقطه صفر پروژه').slice(0, 160),
+        };
+        cs.history.unshift({
+          revision: nextRev,
+          kind: 'project_origin',
+          projectOrigin: { ...cs.projectOrigin, internalAnchor: [...cs.projectOrigin.internalAnchor] },
+          surveyControl: { ...cs.surveyControl, internalAnchor: [...cs.surveyControl.internalAnchor], targetSurvey: [...cs.surveyControl.targetSurvey] },
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          note: cs.projectOrigin.note || 'تنظیم نقطه صفر پروژه',
+          createdAt: now,
+        });
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_org`,
+          projectId: pid,
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'bim_updated',
+          title: 'تنظیم مبدأ پروژه BIM (بدون جابه‌جایی هندسه داخلی)',
+          referenceLabel: `نسخه مختصات ${nextRev}`,
+          afterValue: `Anchor=(${body.internalAnchor.join(', ')}), θ=${rot}°`,
+          createdAt: now,
+        });
+        return { coordinateSystem: cs };
+      }
+
+      if (body.action === 'coordinates_update_survey') {
+        if (!isVec3(body.internalAnchor) || !isVec3(body.targetSurvey)) {
+          return { error: 'نقطه مبنای داخلی و مختصات هدف نقشه‌برداری الزامی هستند.', status: 400 as const };
+        }
+        const scale = Number(body.scale ?? 1);
+        if (!Number.isFinite(scale) || scale <= 0) {
+          return { error: 'ضریب مقیاس باید عددی مثبت باشد.', status: 400 as const };
+        }
+        const tol = Math.max(0.001, Number(body.toleranceMeters ?? cs.surveyControl.toleranceMeters ?? 0.02));
+        let finalRotationDeg = Number(body.rotationDeg ?? 0);
+        if (!Number.isFinite(finalRotationDeg)) {
+          return { error: 'زاویه شبکه نقشه‌برداری معتبر نیست.', status: 400 as const };
+        }
+
+        // Optional 2-point residual validation
+        if (isVec3(body.secondInternalPoint) && isVec3(body.secondSurveyPoint)) {
+          const check = solveTwoPointSurveyAlignment({
+            a1: body.internalAnchor,
+            q1: body.targetSurvey,
+            a2: body.secondInternalPoint,
+            q2: body.secondSurveyPoint,
+            scale,
+            toleranceMeters: tol,
+          });
+          if (!check.valid) {
+            return { error: check.error || 'خطای باقیمانده دو نقطه بیش از تلورانس مجاز است.', status: 400 as const };
+          }
+          finalRotationDeg = check.rotationDeg;
+        }
+
+        const nextRev = cs.revision + 1;
+        cs.revision = nextRev;
+        cs.surveyControl = {
+          configured: true,
+          internalAnchor: [body.internalAnchor[0], body.internalAnchor[1], body.internalAnchor[2]],
+          targetSurvey: [body.targetSurvey[0], body.targetSurvey[1], body.targetSurvey[2]],
+          scale,
+          rotationDeg: finalRotationDeg,
+          angleConvention: 'ccw_from_plus_z',
+          horizontalCrs: (body.horizontalCrs || 'EPSG:32639').trim().slice(0, 64),
+          verticalDatum: (body.verticalDatum || 'MSL_PERSIAN_GULF').trim().slice(0, 64),
+          verticalStatus: body.verticalStatus || 'known',
+          toleranceMeters: tol,
+          sourceNote: (body.sourceNote || 'تخصیص مختصات نقشه‌برداری تاییدشده').trim().slice(0, 200),
+          revision: nextRev,
+          updatedBy: access.user.id,
+          updatedAt: now,
+        };
+        cs.history.unshift({
+          revision: nextRev,
+          kind: 'survey_control',
+          projectOrigin: { ...cs.projectOrigin, internalAnchor: [...cs.projectOrigin.internalAnchor] },
+          surveyControl: { ...cs.surveyControl, internalAnchor: [...cs.surveyControl.internalAnchor], targetSurvey: [...cs.surveyControl.targetSurvey] },
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          note: cs.surveyControl.sourceNote,
+          createdAt: now,
+        });
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_srv`,
+          projectId: pid,
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'bim_updated',
+          title: 'ثبت مرجع نقشه‌برداری BIM (بدون تغییر هندسه یا متره)',
+          referenceLabel: `${cs.surveyControl.horizontalCrs} — نسخه ${nextRev}`,
+          afterValue: `E=${body.targetSurvey[0]}, N=${body.targetSurvey[1]}, H=${body.targetSurvey[2]}, θ=${finalRotationDeg}°`,
+          createdAt: now,
+        });
+        return { coordinateSystem: cs };
+      }
+
+      if (body.action === 'coordinates_rollback') {
+        const snap = cs.history.find((h) => h.revision === body.targetRevision);
+        if (!snap) {
+          return { error: 'نسخه تاریخی مختصات برای بازگردانی یافت نشد.', status: 404 as const };
+        }
+        const nextRev = cs.revision + 1;
+        cs.revision = nextRev;
+        cs.projectOrigin = {
+          ...snap.projectOrigin,
+          internalAnchor: [...snap.projectOrigin.internalAnchor],
+          revision: nextRev,
+          updatedBy: access.user.id,
+          updatedAt: now,
+        };
+        cs.surveyControl = {
+          ...snap.surveyControl,
+          internalAnchor: [...snap.surveyControl.internalAnchor],
+          targetSurvey: [...snap.surveyControl.targetSurvey],
+          revision: nextRev,
+          updatedBy: access.user.id,
+          updatedAt: now,
+        };
+        cs.history.unshift({
+          revision: nextRev,
+          kind: 'rollback',
+          projectOrigin: { ...cs.projectOrigin, internalAnchor: [...cs.projectOrigin.internalAnchor] },
+          surveyControl: { ...cs.surveyControl, internalAnchor: [...cs.surveyControl.internalAnchor], targetSurvey: [...cs.surveyControl.targetSurvey] },
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          note: `بازگردانی دستگاه مختصات به نسخه ${snap.revision}`,
+          createdAt: now,
+        });
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_rb`,
+          projectId: pid,
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'bim_updated',
+          title: 'بازگردانی دستگاه مختصات پروژه',
+          referenceLabel: `بازگشت به نسخه ${snap.revision} -> نسخه ${nextRev}`,
+          createdAt: now,
+        });
+        return { coordinateSystem: cs };
+      }
+
+      return { error: 'عملیات مختصات نامعتبر است.', status: 400 as const };
     });
 
     if ('error' in outcome) {

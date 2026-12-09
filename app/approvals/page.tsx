@@ -20,6 +20,7 @@ import {
   PageHeader,
   ReportStatusLabel,
 } from '@/components/ui/JointworkPrimitives';
+import { ErpProcessStepper } from '@/components/ui/ErpProcessStepper';
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 
 function ApprovalsInboxContent() {
@@ -189,7 +190,41 @@ function ApprovalsInboxContent() {
     <div className="space-y-6">
       <PageHeader
         title="کارتابل بررسی و تأیید"
-        subtitle="بررسی گزارش‌ها و درخواست‌های تغییر، مشاهده پیش‌نمایش قطعی اثر روی گانت، تأیید یکتا، رد یا درخواست اصلاح با دلیل"
+        subtitle="بررسی مرحله‌بندی‌شده درخواست‌های تغییر و گزارش‌ها با پیش‌نمایش اثر قطعی روی گانت و برآورد هزینه"
+      />
+
+      <ErpProcessStepper
+        title="مراحل ۳ گانه بررسی و تصمیم‌گیری"
+        steps={[
+          {
+            id: 'receive',
+            label: 'دریافت درخواست و مستندات',
+            subtitle: `${toPersianDigits(decisions.length + reports.length)} پرونده ثبت‌شده`,
+            status: 'completed',
+          },
+          {
+            id: 'impact',
+            label: 'بررسی اثر روی گانت و هزینه',
+            subtitle: activeDecision?.lastPreview
+              ? `تغییر پایان پروژه: ${activeDecision.lastPreview.projectEndDeltaDays >= 0 ? '+' : ''}${toPersianDigits(activeDecision.lastPreview.projectEndDeltaDays)} روز`
+              : 'مقایسه خط مبنا و مسیر بحرانی',
+            status: activeDecision?.status === 'pending_review' ? 'current' : 'completed',
+          },
+          {
+            id: 'decide',
+            label: 'ثبت تصمیم نهایی و ابلاغ',
+            subtitle:
+              activeDecision?.status === 'approved'
+                ? 'تأیید و روی گانت اعمال شد'
+                : activeDecision?.status === 'rejected'
+                  ? 'رد شده با دلیل مستند'
+                  : 'تأیید یکتا / رد / اصلاح',
+            status:
+              activeDecision && activeDecision.status !== 'pending_review'
+                ? 'completed'
+                : 'upcoming',
+          },
+        ]}
       />
 
       {/* Tabs */}
