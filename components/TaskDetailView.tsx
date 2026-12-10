@@ -22,7 +22,7 @@ import {
   ProjectSubNav,
   TASK_STATUS_META,
 } from './ui/JointworkPrimitives';
-import { addWorkdays, formatJalaliShort, toPersianDigits } from '@/lib/jalali';
+import { addWorkdays, formatJalaliShort, getTodayISODate, toPersianDigits } from '@/lib/jalali';
 import type { AssigneeRecommendation } from '@/lib/recommendations';
 import type {
   DisciplineKey,
@@ -69,7 +69,8 @@ export function TaskDetailView({
   const [priority, setPriority] = useState<TaskPriority>(existingTask?.priority || 'medium');
   const [status, setStatus] = useState<TaskStatus>(existingTask?.status || 'not_started');
   const [progress, setProgress] = useState<number>(existingTask?.progress ?? 0);
-  const [startDate, setStartDate] = useState(existingTask?.startDate || '2026-12-06');
+  const defaultDate = existingTask?.startDate || project?.startDate || getTodayISODate();
+  const [startDate, setStartDate] = useState(defaultDate);
   const [durationDays, setDurationDays] = useState<number>(existingTask?.durationDays ?? 3);
   const [estimatedHours, setEstimatedHours] = useState<string>(
     existingTask?.estimatedHours != null ? String(existingTask.estimatedHours) : '24'
@@ -83,7 +84,7 @@ export function TaskDetailView({
   // Locked date controls
   const [lockType, setLockType] = useState<TaskLockType>(existingTask?.lockType || 'none');
   const [lockedDate, setLockedDate] = useState(
-    existingTask?.lockedDateTime?.slice(0, 10) || existingTask?.startDate || '2026-12-10'
+    existingTask?.lockedDateTime?.slice(0, 10) || existingTask?.startDate || defaultDate
   );
   const [lockedTime, setLockedTime] = useState(
     existingTask?.lockedDateTime?.slice(11, 16) || existingTask?.scheduledStartTime || '08:00'
@@ -131,6 +132,8 @@ export function TaskDetailView({
 
   const canAssign = can(projectId, 'assign_tasks');
   const canUpdateProgress = can(projectId, 'update_progress');
+  const isAssignedToMe = Boolean(existingTask && existingTask.assigneeId === state.currentUser.id);
+  const canEditProgress = canAssign || (canUpdateProgress && isAssignedToMe);
   const isLocked = existingTask?.lockType && existingTask.lockType !== 'none';
 
   const taskConflicts = (state.scheduleConflictsByProject[projectId] ?? []).filter(
@@ -184,26 +187,41 @@ export function TaskDetailView({
     setErr(null);
     try {
       const payload = existingTask
-        ? {
-            id: existingTask.id,
-            projectId,
-            title,
-            description,
-            phaseId: phaseId || projectPhases[0]?.id,
-            discipline,
-            assigneeId: assigneeId || null,
-            priority,
-            status,
-            progress,
-            startDate,
-            durationDays: Number(durationDays),
-            estimatedHours: parsedEstHours,
-            dependencyIds,
-            subtasks,
-            blockerNote,
-            completionNote,
-            submitCompletion,
-          }
+        ? canAssign
+          ? {
+              id: existingTask.id,
+              projectId,
+              title,
+              description,
+              phaseId: phaseId || projectPhases[0]?.id,
+              discipline,
+              assigneeId: assigneeId || null,
+              priority,
+              status,
+              progress,
+              startDate,
+              durationDays: Number(durationDays),
+              estimatedHours: parsedEstHours,
+              dependencyIds,
+              subtasks,
+              blockerNote,
+              completionNote,
+              submitCompletion,
+            }
+          : {
+              id: existingTask.id,
+              projectId,
+              progress,
+              status: submitCompletion
+                ? 'pending_review'
+                : status === 'completed'
+                  ? 'pending_review'
+                  : status,
+              subtasks,
+              blockerNote,
+              completionNote,
+              submitCompletion,
+            }
         : {
             projectId,
             title,
@@ -364,15 +382,17 @@ export function TaskDetailView({
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-[#0F2537]">مشخصات و شرح کار</h2>
-              <button
-                type="button"
-                disabled={aiLoading}
-                onClick={() => void handleInterpretTask()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#E6F6F3] text-[#0D7A72] text-xs font-bold hover:bg-[#d2f0ea] disabled:opacity-50"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{aiLoading ? 'در حال تفسیر کار...' : 'تفسیر کار'}</span>
-              </button>
+              {(canAssign || !existingTask) && (
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => void handleInterpretTask()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#E6F6F3] text-[#0D7A72] text-xs font-bold hover:bg-[#d2f0ea] disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{aiLoading ? 'در حال تفسیر کار...' : 'تفسیر کار'}</span>
+                </button>
+              )}
             </div>
 
             {aiProposal && (
@@ -523,7 +543,6 @@ export function TaskDetailView({
                   <option value="low">کم</option>
                   <option value="medium">متوسط</option>
                   <option value="high">بالا</option>
-                  <option value="critical">فوری</option>
                 </select>
               </div>
 
@@ -726,7 +745,7 @@ export function TaskDetailView({
                       min={0}
                       max={100}
                       step={5}
-                      disabled={!canUpdateProgress}
+                      disabled={!canEditProgress}
                       value={progress}
                       onChange={(e) => setProgress(Number(e.target.value))}
                       className="w-full accent-[#0E7C7B]"
@@ -735,33 +754,39 @@ export function TaskDetailView({
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">وضعیت فعلی</label>
                     <select
-                      disabled={!canUpdateProgress}
+                      disabled={!canEditProgress}
                       value={status}
                       onChange={(e) => setStatus(e.target.value as TaskStatus)}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
                     >
                       <option value="not_started">شروع‌نشده</option>
                       <option value="in_progress">در حال انجام</option>
-                      <option value="in_review">در انتظار بررسی</option>
-                      <option value="completed">تکمیل‌شده</option>
+                      <option value="pending_review">در انتظار بررسی</option>
+                      {canAssign && <option value="completed">تکمیل‌شده</option>}
                       <option value="overdue">دارای تأخیر</option>
                     </select>
                   </div>
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-slate-700 mb-1">یادداشت مانع یا توضیح تحویل</label>
                     <input
+                      disabled={!canEditProgress}
                       value={blockerNote}
                       onChange={(e) => setBlockerNote(e.target.value)}
                       placeholder="در صورت وجود مانع اجرایی ثبت کنید..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50"
                     />
                   </div>
+                  {!canAssign && !isAssignedToMe && (
+                    <div className="sm:col-span-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600">
+                      این فعالیت به عضو دیگری محول شده است؛ فقط مسئول کار یا مدیر پروژه می‌تواند پیشرفت آن را تغییر دهد.
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
-              {existingTask && canUpdateProgress && existingTask.status !== 'completed' && (
+              {existingTask && canEditProgress && existingTask.status !== 'completed' && (
                 <button
                   type="button"
                   disabled={saving}
@@ -772,15 +797,25 @@ export function TaskDetailView({
                   <span>ارسال تکمیل کار برای بررسی</span>
                 </button>
               )}
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSave(false)}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-bold hover:bg-[#0A6261]"
-              >
-                <Save className="w-4 h-4" />
-                <span>{saving ? 'در حال ذخیره...' : existingTask ? 'ذخیره تغییرات' : 'ثبت کار'}</span>
-              </button>
+              {(!existingTask || canEditProgress) && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSave(false)}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-bold hover:bg-[#0A6261]"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>
+                    {saving
+                      ? 'در حال ذخیره...'
+                      : existingTask
+                        ? canAssign
+                          ? 'ذخیره تغییرات'
+                          : 'ذخیره پیشرفت کار'
+                        : 'ثبت کار'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

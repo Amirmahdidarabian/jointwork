@@ -33,7 +33,7 @@ import {
   computePurchaseMetrics,
   formatMoney,
 } from '@/lib/procurement';
-import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
+import { formatJalaliShort, getTodayISODate, toPersianDigits } from '@/lib/jalali';
 import type { DiscrepancyType, InvoiceStatus } from '@/lib/types';
 
 const INVOICE_STATUS_META: Record<InvoiceStatus, { label: string; className: string }> = {
@@ -69,7 +69,7 @@ export default function ProjectProcurementPage() {
   const [pItemName, setPItemName] = useState('');
   const [pSpec, setPSpec] = useState('');
   const [pSupplier, setPSupplier] = useState('');
-  const [pDate, setPDate] = useState('2026-12-06');
+  const [pDate, setPDate] = useState(() => getTodayISODate());
   const [pEstQty, setPEstQty] = useState(90);
   const [pOrdQty, setPOrdQty] = useState(100);
   const [pUnit, setPUnit] = useState('کیسه');

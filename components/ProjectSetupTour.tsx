@@ -153,28 +153,14 @@ export function ProjectSetupTour({
     }
   }, [onClose]);
 
-  // Auto-open on first visit unless previously dismissed or ?autostart=1
+  // Open tour only when explicitly requested via ?tour=1 (never interrupt arrival with unsolicited popups)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const timer = window.setTimeout(() => {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('tour') === '1') {
-        onOpen();
-        return;
-      }
-      if (params.get('autostart') === '1') {
-        return;
-      }
-      try {
-        const dismissed = window.localStorage.getItem(TOUR_STORAGE_KEY);
-        if (!dismissed) {
-          onOpen();
-        }
-      } catch {
-        // ignore storage failures
-      }
-    }, 0);
-    return () => window.clearTimeout(timer);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tour') === '1') {
+      const timer = window.setTimeout(() => onOpen(), 0);
+      return () => window.clearTimeout(timer);
+    }
   }, [onOpen]);
 
   // Escape key closes/skips tour cleanly

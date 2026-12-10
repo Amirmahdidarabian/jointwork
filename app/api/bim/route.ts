@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import ExcelJS from 'exceljs';
-import { requireProjectAccess } from '@/lib/auth';
-import { mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import { requireAuth, requireProjectAccess } from '@/lib/auth';
+import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
 import {
   calculateStageAwareCostEstimate,
   compareBimVersions,
@@ -127,6 +127,20 @@ export async function POST(req: NextRequest) {
 
   // Multipart: upload IFC model OR import XLSX/CSV Schedule of Rates
   if (contentType.includes('multipart/form-data')) {
+    const auth = requireAuth(req);
+    if ('errorStatus' in auth) {
+      return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
+    }
+    const maxBimMb = Math.max(20, Math.min(500, Number(process.env.MAX_BIM_UPLOAD_MB) || 120));
+    const maxBimBytes = maxBimMb * 1024 * 1024;
+    const contentLength = Number(req.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > maxBimBytes + 4 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: `حجم فایل بارگذاری از سقف مجاز (${maxBimMb} مگابایت) بیشتر است.` },
+        { status: 413 }
+      );
+    }
+
     const formData = await req.formData();
     const action = String(formData.get('action') || 'upload_ifc');
     const projectId = String(formData.get('projectId') || '');
@@ -136,15 +150,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
     }
 
-    const access = requireProjectAccess(req, projectId, 'manage_bim');
+    const access = requireProjectAccess(req, projectId, 'manage_bim', auth.db);
     if ('errorStatus' in access) {
       return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
     }
 
     const buf = Buffer.from(await file.arrayBuffer());
-    // Keep lightweight cap only for spreadsheet rate catalogs; BIM models (.ifc/.rvt/.pln/etc.) have NO 40MB size limit
     if (action === 'import_catalog' && buf.length > 50 * 1024 * 1024) {
-      return NextResponse.json({ error: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.' },
+        { status: 413 }
+      );
+    }
+    if (buf.length > maxBimBytes) {
+      return NextResponse.json(
+        { error: `حجم فایل مدل BIM نباید بیشتر از ${maxBimMb} مگابایت باشد.` },
+        { status: 413 }
+      );
     }
 
     const now = new Date().toISOString();
@@ -184,7 +206,7 @@ export async function POST(req: NextRequest) {
       }
 
       const ext = lower.endsWith('.csv') ? 'csv' : 'xlsx';
-      const storageKey = saveUploadedBuffer(`cat_${Date.now()}.${ext}`, buf);
+      const storageKey = saveUploadedBuffer(createUniqueStorageKey('cat', ext), buf);
 
       const catalog = await mutateDatabase((db) => {
         const bimFolder =
@@ -409,7 +431,7 @@ export async function POST(req: NextRequest) {
     }
 
     const safeExt = lowerName.split('.').pop()?.replace(/[^a-z0-9]/g, '') || 'ifc';
-    const storageKey = saveUploadedBuffer(`bim_${Date.now()}.${safeExt}`, buf);
+    const storageKey = saveUploadedBuffer(createUniqueStorageKey('bim', safeExt), buf);
     const projectFileType = lowerName.endsWith('.ifc') ? 'IFC' : '3D';
     const mimeType = lowerName.endsWith('.ifc') ? 'application/x-step' : 'application/octet-stream';
 

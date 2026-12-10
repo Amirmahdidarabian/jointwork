@@ -80,6 +80,28 @@ export function formatISODate(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getTodayISODate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function isValidISODate(iso: string | undefined | null): boolean {
+  if (!iso || typeof iso !== 'string') return false;
+  const trimmed = iso.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() + 1 === m &&
+    dt.getUTCDate() === d
+  );
+}
+
 export function formatJalaliDate(iso: string): string {
   if (!iso) return '—';
   const dt = parseISODate(iso);

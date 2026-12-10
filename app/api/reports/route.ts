@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
 import { reviewReportAction, submitReportForReview } from '@/lib/approvals';
+import { hasProjectPermission } from '@/lib/rbac';
 import type { Report, ReportAttachment } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
@@ -120,6 +121,7 @@ export async function PATCH(req: NextRequest) {
       }
       const res = submitReportForReview(db, {
         reportId: body.id!,
+        projectId: body.projectId!,
         actorId: access.user.id,
         recipientId: body.recipientId,
       });
@@ -148,6 +150,7 @@ export async function PATCH(req: NextRequest) {
       }
       return reviewReportAction(db, {
         reportId: body.id!,
+        projectId: body.projectId!,
         reviewerId: access.user.id,
         action: body.reviewAction,
         reason: body.reason,
@@ -156,6 +159,29 @@ export async function PATCH(req: NextRequest) {
 
     const report = db.reports.find((r) => r.id === body.id && r.projectId === body.projectId);
     if (!report) return { ok: false as const, error: 'گزارش یافت نشد.', status: 404 };
+    const canManageApproval = hasProjectPermission(
+      db,
+      access.user.id,
+      body.projectId!,
+      'approve_changes'
+    );
+    if (report.authorId !== access.user.id && !canManageApproval) {
+      return {
+        ok: false as const,
+        error: 'فقط نویسنده گزارش یا مدیر دارای مجوز تأیید می‌تواند این گزارش را ویرایش کند.',
+        status: 403,
+      };
+    }
+    if (report.status === 'approved' || report.status === 'pending_review') {
+      return {
+        ok: false as const,
+        error:
+          report.status === 'approved'
+            ? 'گزارش تأییدشده غیرقابل ویرایش است؛ برای تغییرات جدید گزارش تازه ثبت کنید.'
+            : 'گزارش در وضعیت «در انتظار بررسی» قفل است و تا زمان اعلام نتیجه قابل ویرایش نیست.',
+        status: 409,
+      };
+    }
     if (body.title?.trim()) report.title = body.title.trim();
     if (body.reportType?.trim()) report.reportType = body.reportType.trim();
     if (body.summary !== undefined) report.summary = body.summary.trim();

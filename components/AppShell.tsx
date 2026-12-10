@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -61,7 +61,7 @@ function GlobalToastBanner() {
   return (
     <div
       role="status"
-      className={`fixed bottom-5 left-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${
+      className={`fixed bottom-5 right-5 lg:right-[268px] z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${
         toast.tone === 'error'
           ? 'bg-rose-50 border-rose-200 text-rose-800'
           : toast.tone === 'info'
@@ -156,7 +156,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const handleOpenTour = useCallback(() => setTourOpen(true), []);
   const handleCloseTour = useCallback(() => setTourOpen(false), []);
 
-  // Ctrl+K / Cmd+K global ERP command jump (Linear/Procore pattern)
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const mobileCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wasMobileMenuOpenRef = useRef(false);
+
+  const closeMobileMenu = useCallback(() => {
+    setMobileMenuOpen(false);
+  }, []);
+
+  // Ctrl+K / Cmd+K global ERP command jump + Escape handling for overlays
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -165,11 +174,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       } else if (e.key === 'Escape') {
         setQuickJumpOpen(false);
         setAccountMenuOpen(false);
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [mobileMenuOpen]);
+
+  // Focus trap inside mobile navigation drawer + restore focus to trigger on close
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      if (wasMobileMenuOpenRef.current) {
+        wasMobileMenuOpenRef.current = false;
+        mobileMenuTriggerRef.current?.focus();
+      }
+      return;
+    }
+    wasMobileMenuOpenRef.current = true;
+    mobileCloseBtnRef.current?.focus();
+    const drawer = mobileDrawerRef.current;
+    if (!drawer) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const focusables = Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    drawer.addEventListener('keydown', onKeyDown);
+    return () => drawer.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   const unreadCount = useMemo(
     () => state?.notifications.filter((n) => !n.read).length ?? 0,
@@ -542,8 +590,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="jw-mobile-sidebar w-[264px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="منوی اصلی"
+          className="fixed inset-0 z-50 lg:hidden flex"
+        >
+          <div
+            ref={mobileDrawerRef}
+            className="jw-mobile-sidebar w-[264px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl"
+          >
             <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
               <div className="flex items-center gap-2">
                 <Boxes className="w-5 h-5 text-[#2DD4BF]" />
@@ -552,20 +608,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
               <button
+                ref={mobileCloseBtnRef}
                 type="button"
                 aria-label="بستن منو"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={closeMobileMenu}
                 className="p-2 rounded-lg text-slate-300 hover:bg-white/10"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <nav className="flex-1 overflow-y-auto p-3">
-              {renderGroupedNav(() => setMobileMenuOpen(false))}
+              {renderGroupedNav(closeMobileMenu)}
               <div className="mt-4 pt-3 border-t border-white/10 space-y-1">
                 <Link
                   href="/activity"
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={closeMobileMenu}
                   className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
                 >
                   <Activity className="w-4 h-4" />
@@ -573,7 +630,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
                 <Link
                   href="/teams/roles"
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={closeMobileMenu}
                   className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
                 >
                   <ShieldCheck className="w-4 h-4" />
@@ -581,7 +638,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
                 <Link
                   href="/notifications"
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={closeMobileMenu}
                   className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
                 >
                   <Bell className="w-4 h-4" />
@@ -589,7 +646,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
                 <Link
                   href="/settings"
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={closeMobileMenu}
                   className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
                 >
                   <Settings className="w-4 h-4" />
@@ -601,7 +658,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             aria-label="بستن پس‌زمینه منو"
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeMobileMenu}
             className="flex-1 bg-slate-900/50"
           />
         </div>
@@ -670,8 +727,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="h-14 lg:h-16 bg-white border-b border-slate-200/90 px-4 lg:px-7 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
+              ref={mobileMenuTriggerRef}
               type="button"
               aria-label="باز کردن منو"
+              aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
             >
@@ -704,17 +763,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={handleOpenTour}
               data-testid="open-tour-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0E7C7B]/30 bg-[#E6F6F3]/70 hover:bg-[#E6F6F3] text-xs font-semibold text-[#0D7A72] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0E7C7B]/50 hover:text-[#0E7C7B] text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap shrink-0"
             >
-              <Compass className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">تور راهنما</span>
+              <Compass className="w-3.5 h-3.5 text-[#0E7C7B]" />
+              <span className="hidden sm:inline">راهنمای شروع</span>
             </button>
 
             <button
               type="button"
               onClick={() => setQuickJumpOpen(true)}
               data-testid="erp-quick-jump-trigger"
-              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors"
+              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors whitespace-nowrap shrink-0"
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
               <span>جستجوی سریع</span>
@@ -722,19 +781,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 Ctrl+K
               </kbd>
             </button>
-
-            <Link
-              href="/settings"
-              aria-label="تنظیمات حساب، سبک ظاهر و هوش مصنوعی لوکال"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                pathname === '/settings'
-                  ? 'bg-[#0E7C7B] text-white border-[#0E7C7B]'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-[#0F2537]'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-              <span className="hidden md:inline">تنظیمات</span>
-            </Link>
 
             <Link
               href="/notifications"

@@ -123,6 +123,7 @@ interface JointworkContextValue {
   login: (payload: LoginPayload) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<void>;
   logout: () => Promise<void>;
+  syncAuthToken: (token: string | null) => void;
   updateAppearance: (patch: Partial<UserAppearancePreferences>) => Promise<void>;
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   getUser: (userId: string | null | undefined) => User | undefined;
@@ -359,6 +360,10 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     }
   }, [showToast]);
 
+  const syncAuthToken = useCallback((token: string | null) => {
+    tokenRef.current = token;
+  }, []);
+
   const usersById = useMemo(
     () => new Map((state?.users ?? []).map((u) => [u.id, u])),
     [state?.users]
@@ -445,6 +450,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       logout,
+      syncAuthToken,
       updateAppearance,
       apiFetch,
       getUser,
@@ -462,6 +468,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       logout,
+      syncAuthToken,
       updateAppearance,
       apiFetch,
       getUser,

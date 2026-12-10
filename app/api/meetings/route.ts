@@ -1,13 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireProjectAccess } from '@/lib/auth';
-import { mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import { requireAuth, requireProjectAccess } from '@/lib/auth';
+import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
 import { renameSpeakerGroup, overrideSingleSegmentSpeaker } from '@/lib/speakers';
 import type { MeetingRecord, MeetingSourceType } from '@/lib/types';
+
+const MAX_MEETING_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
 
 export async function POST(req: NextRequest) {
   const contentType = req.headers.get('content-type') || '';
 
   if (contentType.includes('multipart/form-data')) {
+    const auth = requireAuth(req);
+    if ('errorStatus' in auth) {
+      return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
+    }
+    const contentLength = Number(req.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_MEETING_AUDIO_BYTES + 2 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
+        { status: 413 }
+      );
+    }
+
     const formData = await req.formData();
     const projectId = String(formData.get('projectId') || '');
     const title = String(formData.get('title') || '').trim();
@@ -18,7 +32,7 @@ export async function POST(req: NextRequest) {
     if (!projectId || !title) {
       return NextResponse.json({ error: 'پروژه و عنوان جلسه الزامی است.' }, { status: 400 });
     }
-    const access = requireProjectAccess(req, projectId, 'access_meetings');
+    const access = requireProjectAccess(req, projectId, 'access_meetings', auth.db);
     if ('errorStatus' in access) {
       return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
     }
@@ -30,11 +44,14 @@ export async function POST(req: NextRequest) {
     if (file && typeof file !== 'string') {
       const arrayBuf = await file.arrayBuffer();
       const buf = Buffer.from(arrayBuf);
-      if (buf.length > 25 * 1024 * 1024) {
-        return NextResponse.json({ error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' }, { status: 400 });
+      if (buf.length > MAX_MEETING_AUDIO_BYTES) {
+        return NextResponse.json(
+          { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
+          { status: 413 }
+        );
       }
-      const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'webm';
-      const storageKey = saveUploadedBuffer(`aud_${Date.now()}.${ext}`, buf);
+      const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'webm';
+      const storageKey = saveUploadedBuffer(createUniqueStorageKey('aud', ext), buf);
       audioFileId = storageKey;
       audioFileName = file.name || storageKey;
       audioMimeType = file.type || 'audio/webm';

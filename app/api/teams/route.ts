@@ -284,6 +284,10 @@ export async function POST(req: NextRequest) {
     if (!body.discipline || !Array.isArray(body.criteria) || body.criteria.length === 0) {
       return NextResponse.json({ error: 'فهرست معیارهای ارزیابی معتبر نیست.' }, { status: 400 });
     }
+    const roleAccess = requireProjectAccess(req, projectId, 'manage_roles', access.db);
+    if ('errorStatus' in roleAccess) {
+      return NextResponse.json({ error: roleAccess.errorMessage }, { status: roleAccess.errorStatus });
+    }
     const updated = await mutateDatabase((db) => {
       const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
       if (!rubric) return null;
@@ -292,9 +296,20 @@ export async function POST(req: NextRequest) {
         label: c.label.trim() || `معیار ${idx + 1}`,
         weight: Math.max(0.5, Math.min(5, Number(c.weight) || 1)),
       }));
-      // Recompute overall scores for assessments in this discipline
+      // Recompute overall scores ONLY for users in projects managed by this actor
+      const managedProjectIds = new Set(
+        db.memberships
+          .filter((m) => m.userId === access.user.id && m.projectRole === 'project_manager')
+          .map((m) => m.projectId)
+      );
+      managedProjectIds.add(projectId);
+      const scopedUserIds = new Set(
+        db.memberships
+          .filter((m) => managedProjectIds.has(m.projectId))
+          .map((m) => m.userId)
+      );
       for (const a of db.skillAssessments) {
-        if (a.discipline === body.discipline) {
+        if (a.discipline === body.discipline && scopedUserIds.has(a.userId)) {
           a.overallScore = computeOverallSkillScore(rubric, a.scores);
         }
       }
@@ -308,12 +323,22 @@ export async function POST(req: NextRequest) {
     if (!body.userId || !body.discipline || !body.scores) {
       return NextResponse.json({ error: 'اطلاعات ارزیابی مهارت ناقص است.' }, { status: 400 });
     }
-    const assessment = await mutateDatabase((db) => {
+    const outcome = await mutateDatabase((db) => {
+      const isMember = db.memberships.some(
+        (m) => m.projectId === projectId && m.userId === body.userId
+      );
+      if (!isMember) {
+        return { error: 'کاربر انتخاب‌شده عضو این پروژه نیست.', status: 403 as const };
+      }
       const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
-      if (!rubric) return null;
+      if (!rubric) return { error: 'رشته تخصصی یافت نشد.', status: 404 as const };
       const clamped: Record<string, number> = {};
       for (const c of rubric.criteria) {
-        clamped[c.id] = Math.min(100, Math.max(0, Math.round(Number(body.scores![c.id] ?? 0))));
+        const raw = Number(body.scores![c.id] ?? 0);
+        if (!Number.isFinite(raw)) {
+          return { error: 'مقدار امتیاز مهارت معتبر نیست.', status: 400 as const };
+        }
+        clamped[c.id] = Math.min(100, Math.max(0, Math.round(raw)));
       }
       const overall = computeOverallSkillScore(rubric, clamped);
       let existing = db.skillAssessments.find(
@@ -350,24 +375,36 @@ export async function POST(req: NextRequest) {
         afterValue: `امتیاز کل ${overall} از ۱۰۰`,
         createdAt: now,
       });
-      return existing;
+      return { assessment: existing };
     });
-    if (!assessment) return NextResponse.json({ error: 'رشته تخصصی یافت نشد.' }, { status: 404 });
-    return NextResponse.json({ assessment });
+    if ('error' in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
+    return NextResponse.json({ assessment: outcome.assessment });
   }
 
   if (body.action === 'create_score_revision') {
     if (!body.userId || !body.discipline || !body.criterionId || body.proposedScore === undefined) {
       return NextResponse.json({ error: 'اطلاعات پیشنهاد اصلاح امتیاز ناقص است.' }, { status: 400 });
     }
-    const created = await mutateDatabase((db) => {
+    const proposedRaw = Number(body.proposedScore);
+    if (!Number.isFinite(proposedRaw)) {
+      return NextResponse.json({ error: 'امتیاز پیشنهادی معتبر نیست.' }, { status: 400 });
+    }
+    const outcome = await mutateDatabase((db) => {
+      const isMember = db.memberships.some(
+        (m) => m.projectId === projectId && m.userId === body.userId
+      );
+      if (!isMember) {
+        return { error: 'کاربر انتخاب‌شده عضو این پروژه نیست.', status: 403 as const };
+      }
       const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
       const assessment = db.skillAssessments.find(
         (a) => a.userId === body.userId && a.discipline === body.discipline
       );
       const criterion = rubric?.criteria.find((c) => c.id === body.criterionId);
       const prev = assessment?.scores[body.criterionId!] ?? body.previousScore ?? 75;
-      const proposed = Math.min(100, Math.max(0, Math.round(Number(body.proposedScore))));
+      const proposed = Math.min(100, Math.max(0, Math.round(proposedRaw)));
       const rec: ScoreRevisionRecord = {
         id: `srev_${Date.now()}`,
         userId: body.userId!,
@@ -386,9 +423,12 @@ export async function POST(req: NextRequest) {
         createdAt: now,
       };
       db.scoreRevisions.unshift(rec);
-      return rec;
+      return { revision: rec };
     });
-    return NextResponse.json({ revision: created }, { status: 201 });
+    if ('error' in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
+    return NextResponse.json({ revision: outcome.revision }, { status: 201 });
   }
 
   if (body.action === 'review_score_revision') {
@@ -396,20 +436,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'شناسه رکورد و تصمیم بررسی الزامی است.' }, { status: 400 });
     }
     const reviewed = await mutateDatabase((db) => {
-      const rec = db.scoreRevisions.find((r) => r.id === body.revisionId);
+      const rec = db.scoreRevisions.find(
+        (r) => r.id === body.revisionId && r.projectId === projectId
+      );
       if (!rec) return null;
       const isApproved = body.decision === 'approved' || body.decision === 'edited';
+      const rawFinal =
+        body.finalScore !== undefined ? Number(body.finalScore) : rec.proposedScore;
       const finalScore = !isApproved
         ? rec.originalScore
-        : Math.min(
-            100,
-            Math.max(
-              0,
-              Math.round(
-                body.finalScore !== undefined ? Number(body.finalScore) : rec.proposedScore
-              )
-            )
-          );
+        : Math.min(100, Math.max(0, Math.round(Number.isFinite(rawFinal) ? rawFinal : rec.proposedScore)));
       rec.status = isApproved ? 'approved' : 'rejected';
       rec.finalScore = isApproved ? finalScore : null;
       rec.reviewerId = access.user.id;

@@ -1,15 +1,26 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Bell, CheckCheck, ExternalLink } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
-import { EmptyState, PageHeader } from '@/components/ui/JointworkPrimitives';
+import { EmptyState, ErrorBanner, PageHeader } from '@/components/ui/JointworkPrimitives';
 import { formatJalaliDateTime, toPersianDigits } from '@/lib/jalali';
 
 export default function NotificationsPage() {
   const { state, getProject, apiFetch, refresh, showToast } = useJointwork();
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refresh();
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
 
   const items = useMemo(() => {
     if (!state) return [];
@@ -21,13 +32,30 @@ export default function NotificationsPage() {
   const unreadCount = state.notifications.filter((n) => !n.read).length;
 
   const markRead = async (id?: string, markAll = false) => {
-    await apiFetch('/api/notifications', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(markAll ? { markAllRead: true } : { id }),
-    });
-    await refresh();
-    if (markAll) showToast('همه اعلان‌ها به‌عنوان خوانده‌شده علامت‌گذاری شدند.');
+    setBusyId(markAll ? 'all' : id || 'one');
+    setError(null);
+    try {
+      const res = await apiFetch('/api/notifications', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(markAll ? { markAllRead: true } : { id }),
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        const msg = errJson.error || 'خطا در به‌روزرسانی وضعیت اعلان';
+        setError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      await refresh();
+      if (markAll) showToast('همه اعلان‌ها به‌عنوان خوانده‌شده علامت‌گذاری شدند.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطای ارتباط با سرور در به‌روزرسانی اعلان';
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
@@ -39,8 +67,9 @@ export default function NotificationsPage() {
           unreadCount > 0 ? (
             <button
               type="button"
+              disabled={busyId !== null}
               onClick={() => void markRead(undefined, true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <CheckCheck className="w-4 h-4 text-[#0E7C7B]" />
               <span>علامت‌گذاری همه به‌عنوان خوانده‌شده</span>
@@ -48,6 +77,8 @@ export default function NotificationsPage() {
           ) : null
         }
       />
+
+      {error && <ErrorBanner message={error} />}
 
       <div className="inline-flex p-1 bg-slate-200/70 rounded-lg gap-1">
         <button
@@ -120,8 +151,9 @@ export default function NotificationsPage() {
                   {!n.read && (
                     <button
                       type="button"
+                      disabled={busyId !== null}
                       onClick={() => void markRead(n.id)}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-600 hover:bg-slate-50"
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                     >
                       خواندم
                     </button>

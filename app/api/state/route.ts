@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth, sanitizeUser } from '@/lib/auth';
+import { requireAuth, sanitizeUser, sanitizeUserForPeer } from '@/lib/auth';
 import {
   getAccessibleProjects,
   getEligibleReportRecipients,
@@ -33,6 +33,8 @@ export async function GET(req: NextRequest) {
 
   const scheduleConflictsByProject: Record<string, ScheduleConflict[]> = {};
   const activityLogProjectIds = new Set<string>();
+  const meetingProjectIds = new Set<string>();
+  const manageMembersProjectIds = new Set<string>();
 
   for (const p of accessibleProjects) {
     const role = getUserProjectRole(db, user.id, p.id);
@@ -43,15 +45,33 @@ export async function GET(req: NextRequest) {
     if (hasProjectPermission(db, user.id, p.id, 'view_activity_logs')) {
       activityLogProjectIds.add(p.id);
     }
+    if (hasProjectPermission(db, user.id, p.id, 'access_meetings')) {
+      meetingProjectIds.add(p.id);
+    }
+    if (hasProjectPermission(db, user.id, p.id, 'manage_members')) {
+      manageMembersProjectIds.add(p.id);
+    }
   }
 
   const memberships = db.memberships.filter((m) => projectIds.has(m.projectId));
+  const managedUserIds = new Set<string>(
+    memberships
+      .filter((m) => manageMembersProjectIds.has(m.projectId))
+      .map((m) => m.userId)
+  );
   const memberUserIds = new Set<string>([
     user.id,
     ...memberships.map((m) => m.userId),
     ...db.users.filter((u) => u.createdByUserId === user.id).map((u) => u.id),
   ]);
-  const users = db.users.filter((u) => memberUserIds.has(u.id)).map(sanitizeUser);
+  const users = db.users
+    .filter((u) => memberUserIds.has(u.id))
+    .map((u) =>
+      sanitizeUserForPeer(
+        u,
+        u.id === user.id || u.createdByUserId === user.id || managedUserIds.has(u.id)
+      )
+    );
 
   const employeePerformanceByUser: Record<string, ReturnType<typeof computeEmployeePerformance>> = {};
   for (const u of users) {
@@ -96,10 +116,12 @@ export async function GET(req: NextRequest) {
     rolePermissions: db.rolePermissions.filter((rp) => projectIds.has(rp.projectId)),
     rubrics: db.rubrics,
     skillAssessments: db.skillAssessments.filter((s) => memberUserIds.has(s.userId)),
-    scoreRevisions: db.scoreRevisions.filter((sr) => memberUserIds.has(sr.userId)),
+    scoreRevisions: db.scoreRevisions.filter(
+      (sr) => projectIds.has(sr.projectId) && memberUserIds.has(sr.userId)
+    ),
     phases: db.phases.filter((ph) => projectIds.has(ph.projectId)),
     tasks: db.tasks.filter((t) => projectIds.has(t.projectId)),
-    meetings: db.meetings.filter((m) => projectIds.has(m.projectId)),
+    meetings: db.meetings.filter((m) => meetingProjectIds.has(m.projectId)),
     chatChannels: db.chatChannels.filter(
       (c) => projectIds.has(c.projectId) && c.participantIds.includes(user.id)
     ),
@@ -131,7 +153,7 @@ export async function GET(req: NextRequest) {
     rateCatalogs: db.rateCatalogs.filter((c) => projectIds.has(c.projectId)),
     bimMappings: db.bimMappings.filter((m) => projectIds.has(m.projectId)),
     costEstimates: db.costEstimates.filter((e) => projectIds.has(e.projectId)),
-    delayInvestigations: db.delayInvestigations.filter((d) => projectIds.has(d.projectId)),
+    delayInvestigations: db.delayInvestigations.filter((d) => activityLogProjectIds.has(d.projectId)),
     activityEvents,
     scheduleConflictsByProject,
     employeePerformanceByUser,

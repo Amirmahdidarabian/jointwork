@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const token = signSessionToken(foundUser.id);
+  const token = signSessionToken(foundUser.id, Date.now(), foundUser.sessionVersion ?? 1);
   const res = NextResponse.json({
     authenticated: true,
     user: sanitizeUser(foundUser),

@@ -35,6 +35,18 @@ export function sanitizeUser(user: User): User {
   return safe;
 }
 
+/**
+ * Minimizes peer contact PII (email/phone) when returning project colleagues to non-managers.
+ */
+export function sanitizeUserForPeer(user: User, includeContact: boolean): User {
+  const safe = sanitizeUser(user);
+  if (!includeContact) {
+    safe.email = '';
+    safe.phone = '';
+  }
+  return safe;
+}
+
 export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();
 }
@@ -132,16 +144,23 @@ export function checkAuthRateLimit(key: string): { allowed: boolean; retryAfterS
 }
 
 export function getClientRateKey(req: NextRequest, scope: string, identifier = ''): string {
-  const ip =
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    req.headers.get('x-real-ip')?.trim() ||
-    'local';
+  const trustProxy = process.env.TRUST_PROXY === 'true';
+  const ip = trustProxy
+    ? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      req.headers.get('x-real-ip')?.trim() ||
+      'proxy'
+    : 'direct';
   return `${scope}:${ip}:${normalizeUsername(identifier)}`;
 }
 
-export function signSessionToken(userId: string, nowMs = Date.now()): string {
+export function signSessionToken(
+  userId: string,
+  nowMs = Date.now(),
+  sessionVersion = 1
+): string {
   const issuedAt = nowMs.toString(36);
-  const payload = `${userId}.${issuedAt}`;
+  const sv = Math.max(1, Math.floor(sessionVersion)).toString(36);
+  const payload = `${userId}.${issuedAt}.${sv}`;
   const sig = crypto
     .createHmac('sha256', getSessionSecret())
     .update(payload)
@@ -149,22 +168,42 @@ export function signSessionToken(userId: string, nowMs = Date.now()): string {
   return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(
+export function verifySessionTokenPayload(
   token: string | undefined | null,
   nowMs = Date.now()
-): string | null {
+): { userId: string; sessionVersion: number } | null {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [userId, issuedAt, sig] = parts;
-  if (!userId || !issuedAt || !sig) return null;
+  let userId = '';
+  let issuedAt = '';
+  let svStr = '1';
+  let sig = '';
+  let payload = '';
 
-  const issuedMs = Number.parseInt(issuedAt, 36);
-  if (!Number.isFinite(issuedMs) || nowMs - issuedMs > SESSION_MAX_AGE_MS || issuedMs - nowMs > 60_000) {
+  if (parts.length === 4) {
+    [userId, issuedAt, svStr, sig] = parts;
+    payload = `${userId}.${issuedAt}.${svStr}`;
+  } else if (parts.length === 3) {
+    [userId, issuedAt, sig] = parts;
+    payload = `${userId}.${issuedAt}`;
+  } else {
     return null;
   }
 
-  const payload = `${userId}.${issuedAt}`;
+  if (!userId || !issuedAt || !svStr || !sig) return null;
+
+  const issuedMs = Number.parseInt(issuedAt, 36);
+  const sessionVersion = Number.parseInt(svStr, 36);
+  if (
+    !Number.isFinite(issuedMs) ||
+    !Number.isFinite(sessionVersion) ||
+    sessionVersion < 1 ||
+    nowMs - issuedMs > SESSION_MAX_AGE_MS ||
+    issuedMs - nowMs > 60_000
+  ) {
+    return null;
+  }
+
   const expected = crypto
     .createHmac('sha256', getSessionSecret())
     .update(payload)
@@ -174,12 +213,19 @@ export function verifySessionToken(
   const expBuf = Buffer.from(expected);
   if (sigBuf.length !== expBuf.length) return null;
   if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
-  return userId;
+  return { userId, sessionVersion };
+}
+
+export function verifySessionToken(
+  token: string | undefined | null,
+  nowMs = Date.now()
+): string | null {
+  return verifySessionTokenPayload(token, nowMs)?.userId ?? null;
 }
 
 /**
  * Extracts and verifies the authenticated user from Authorization: Bearer header
- * or signed HttpOnly cookie. Never falls back to any default user.
+ * or signed HttpOnly cookie, enforcing per-user sessionVersion revocation.
  */
 export function getAuthenticatedUser(req: NextRequest, db?: DatabaseState): User | null {
   const store = db ?? readDatabase();
@@ -192,9 +238,13 @@ export function getAuthenticatedUser(req: NextRequest, db?: DatabaseState): User
     token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   }
 
-  const userId = verifySessionToken(token);
-  if (!userId) return null;
-  return store.users.find((u) => u.id === userId) ?? null;
+  const verified = verifySessionTokenPayload(token);
+  if (!verified) return null;
+  const user = store.users.find((u) => u.id === verified.userId);
+  if (!user) return null;
+  const currentVersion = user.sessionVersion ?? 1;
+  if (verified.sessionVersion !== currentVersion) return null;
+  return user;
 }
 
 /**

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   FilePlus2,
@@ -66,6 +66,49 @@ export function NewBimProjectModal({
   const [openInView, setOpenInView] = useState<'plan' | '3d'>('plan');
   const [extCompId, setExtCompId] = useState('EXT_W30');
   const [intCompId, setIntCompId] = useState('INT_W15');
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
+    const container = dialogRef.current;
+    const focusables = container?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    focusables?.[0]?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && container) {
+        const items = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocused?.focus?.();
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -142,6 +185,10 @@ export function NewBimProjectModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-bim-project-modal-title"
         data-testid="new-bim-project-modal"
         onClick={(e) => e.stopPropagation()}
         className="bg-white border border-slate-300 rounded-xl shadow-2xl w-full max-w-xl overflow-hidden"
@@ -150,7 +197,9 @@ export function NewBimProjectModal({
           <div className="flex items-center gap-2">
             <FilePlus2 className="w-4 h-4 text-[#14B8A6]" />
             <div>
-              <h3 className="text-sm font-bold">ایجاد پروژه و صفحه کار جدید (New BIM Model)</h3>
+              <h3 id="new-bim-project-modal-title" className="text-sm font-bold">
+                ایجاد پروژه و صفحه کار جدید (New BIM Model)
+              </h3>
               <p className="text-[11px] text-slate-300">
                 ساخت یک Viewport خالی از صفر با تراز طبقات دلخواه یا شروع از الگوی سازه‌ای آماده
               </p>
@@ -158,6 +207,7 @@ export function NewBimProjectModal({
           </div>
           <button
             type="button"
+            aria-label="بستن پنجره ساخت مدل جدید"
             onClick={onClose}
             className="p-1.5 rounded-md hover:bg-white/10 text-slate-200"
           >
@@ -359,6 +409,49 @@ export function ImportBimModal({
   const [discipline, setDiscipline] = useState<DisciplineKey>('architecture');
   const [versionNote, setVersionNote] = useState('بارگذاری نسخه IFC');
 
+  const importDialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
+    const container = importDialogRef.current;
+    const focusables = container?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    focusables?.[0]?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && container) {
+        const items = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocused?.focus?.();
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const lowerSel = selectedFile?.name.toLowerCase() || '';
@@ -386,6 +479,10 @@ export function ImportBimModal({
       onClick={onClose}
     >
       <div
+        ref={importDialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-bim-modal-title"
         dir="rtl"
         data-testid="import-bim-modal"
         onClick={(e) => e.stopPropagation()}
@@ -394,9 +491,16 @@ export function ImportBimModal({
         <div className="px-5 py-3.5 bg-[#0F2537] text-white flex items-center justify-between">
           <div className="flex items-center gap-2">
             <FolderOpen className="w-4 h-4 text-[#14B8A6]" />
-            <h3 className="text-sm font-bold">مدیریت نسخه‌ها و اعتبارسنجی فایل IFC</h3>
+            <h3 id="import-bim-modal-title" className="text-sm font-bold">
+              مدیریت نسخه‌ها و اعتبارسنجی فایل IFC
+            </h3>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-md hover:bg-white/10 text-slate-200">
+          <button
+            type="button"
+            aria-label="بستن پنجره نسخه‌ها و بارگذاری"
+            onClick={onClose}
+            className="p-1.5 rounded-md hover:bg-white/10 text-slate-200"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -540,7 +644,7 @@ export function ImportBimModal({
                   ref={fileRef}
                   data-testid="import-bim-file-input"
                   type="file"
-                  accept=".ifc,.rvt,.pln"
+                  accept=".ifc"
                   className="hidden"
                   onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                 />

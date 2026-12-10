@@ -298,7 +298,18 @@ export async function transcribeAudioWithGemini(params: {
   audioBase64: string;
   mimeType: string;
   title: string;
+  aiSettings?: AiProviderSettings;
 }): Promise<TranscriptSegment[]> {
+  if (
+    params.aiSettings?.provider === 'ollama_local' &&
+    !params.aiSettings.allowCloudFallback
+  ) {
+    throw new AIProviderError(
+      'حالت هوش مصنوعی لوکال بدون ارسال ابری فعال است؛ برای جلوگیری از ارسال فایل صوتی به سرور ابری، ابتدا در تنظیمات گزینه پشتیبانی ابری (Fallback) را فعال کنید یا متن جلسه را دستی ثبت نمایید.',
+      403,
+      'CLOUD_FALLBACK_DISABLED'
+    );
+  }
   const ai = getAiClient();
   try {
     const response = await ai.models.generateContent({

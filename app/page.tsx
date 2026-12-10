@@ -378,9 +378,10 @@ export default function ManagerDashboardPage() {
                 key={item.id}
                 className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
               >
-                <div className="flex items-start gap-3 min-w-0">
+                <div className="flex items-stretch gap-3 min-w-0">
                   <span
-                    className={`mt-1 w-2 h-2 rounded-full shrink-0 ${
+                    aria-hidden="true"
+                    className={`w-1 rounded-full shrink-0 ${
                       item.severity === 'critical' ? 'bg-rose-600' : 'bg-amber-500'
                     }`}
                   />

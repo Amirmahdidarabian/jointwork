@@ -153,7 +153,7 @@ export function AuthScreen() {
                 <div>
                   <div className="text-xs font-bold text-white">فضای کاری کاملاً مجزا و امن</div>
                   <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
-                    هر کاربر تنها به پروژه‌ها، فایل‌ها و تیم‌های پنل خود دسترسی دارد و رمز عبور با استاندارد scrypt ذخیره می‌شود.
+                    هر کاربر تنها به پروژه‌ها، فایل‌ها و تیم‌های پنل خود دسترسی دارد و اطلاعات حساب به‌صورت رمزنگاری‌شده محافظت می‌شود.
                   </p>
                 </div>
               </div>
@@ -161,10 +161,10 @@ export function AuthScreen() {
           </div>
 
           <div className="pt-4 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400 relative z-10">
-            <span>نسخه آماده انتشار</span>
+            <span>فضای کاری یکپارچه طراحی و اجرا</span>
             <span className="inline-flex items-center gap-1 text-[#5EEAD4]">
               <Lock className="w-3.5 h-3.5" />
-              <span>نشست امن امضاشده</span>
+              <span>دسترسی حفاظت‌شده</span>
             </span>
           </div>
         </section>

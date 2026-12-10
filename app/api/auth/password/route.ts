@@ -29,10 +29,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: pwCheck.error }, { status: 400 });
   }
 
-  const updated = await mutateDatabase((db) => {
+  const updatedVersion = await mutateDatabase((db) => {
     const user = db.users.find((u) => u.id === auth.user.id);
-    if (!user) return false;
+    if (!user) return null;
     user.passwordHash = hashPassword(body.newPassword!);
+    user.sessionVersion = (user.sessionVersion ?? 1) + 1;
     db.activityEvents.unshift({
       id: `act_${Date.now()}_pw`,
       userId: user.id,
@@ -41,17 +42,17 @@ export async function POST(req: NextRequest) {
       outcome: 'success',
       source: 'server_observed',
       verificationStatus: 'verified',
-      detail: 'رمز عبور کاربر با موفقیت تغییر یافت.',
+      detail: 'رمز عبور کاربر با موفقیت تغییر یافت و نشست‌های قبلی باطل شدند.',
       createdAt: new Date().toISOString(),
     });
-    return true;
+    return user.sessionVersion;
   });
 
-  if (!updated) {
+  if (!updatedVersion) {
     return NextResponse.json({ error: 'حساب کاربری یافت نشد.' }, { status: 404 });
   }
 
-  const token = signSessionToken(auth.user.id);
+  const token = signSessionToken(auth.user.id, Date.now(), updatedVersion);
   const res = NextResponse.json({ ok: true, token });
   res.headers.set('Set-Cookie', buildSessionCookieHeader(token));
   return res;

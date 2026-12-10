@@ -63,6 +63,7 @@ export interface User {
   avatarColor: string;
   weeklyCapacityHours: number;
   isFinanceReviewer?: boolean;
+  sessionVersion?: number;
   createdByUserId?: string;
   createdAt?: string;
 }
@@ -295,6 +296,7 @@ export interface ChatMessage {
   kind: 'text' | 'voice';
   text?: string;
   audioFileId?: string;
+  audioMimeType?: string;
   audioDurationSec?: number;
   createdAt: string;
   transcriptText?: string;

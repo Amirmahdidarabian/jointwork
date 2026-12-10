@@ -1544,16 +1544,19 @@ export default function ProjectBimPage() {
   };
 
   return (
-    <div>
+    <div className="min-w-0 max-w-full overflow-x-hidden">
       <ProjectSubNav projectId={projectId} />
 
       {/* Clean Single-Row Studio Header (ArchiCAD / BIM Workstation Discipline) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-3 border-b border-slate-200">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 min-w-0">
-          <h1 className="text-base sm:text-lg font-extrabold text-[#0F2537] whitespace-nowrap">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-3 border-b border-slate-200 min-w-0 max-w-full">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 min-w-0 max-w-full flex-1">
+          <h1 className="text-base sm:text-lg leading-relaxed font-extrabold text-[#0F2537] break-words max-w-full">
             استودیو BIM — {project.title}
           </h1>
-          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="بخش‌های BIM">
+          <nav
+            className="flex items-center gap-1 overflow-x-auto max-w-full pb-0.5"
+            aria-label="بخش‌های BIM"
+          >
             {[
               { key: 'viewer', label: 'مدل و ترسیم', icon: Cuboid },
               { key: 'compare', label: 'مقایسه نسخه‌ها', icon: GitCompare },
@@ -1591,8 +1594,8 @@ export default function ProjectBimPage() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px] shrink-0">
             <button
               type="button"
               onClick={() => setCurrency('IRT')}

@@ -11,10 +11,32 @@ import { getEligibleReportRecipients, hasProjectPermission } from './rbac';
 
 export function submitReportForReview(
   db: DatabaseState,
-  params: { reportId: string; actorId: string; recipientId: string }
+  params: { reportId: string; actorId: string; recipientId: string; projectId?: string }
 ): { ok: true; report: Report } | { ok: false; error: string; status: number } {
-  const report = db.reports.find((r) => r.id === params.reportId);
+  const report = db.reports.find(
+    (r) => r.id === params.reportId && (!params.projectId || r.projectId === params.projectId)
+  );
   if (!report) return { ok: false, error: 'گزارش یافت نشد.', status: 404 };
+
+  const canManageApproval = hasProjectPermission(db, params.actorId, report.projectId, 'approve_changes');
+  if (report.authorId !== params.actorId && !canManageApproval) {
+    return {
+      ok: false,
+      error: 'فقط نویسنده گزارش یا مدیر دارای مجوز تأیید می‌تواند این گزارش را برای بررسی ارسال کند.',
+      status: 403,
+    };
+  }
+
+  if (report.status === 'approved' || report.status === 'pending_review') {
+    return {
+      ok: false,
+      error:
+        report.status === 'approved'
+          ? 'گزارش تأییدشده قابل ارسال مجدد نیست؛ لطفاً گزارش جدید ثبت کنید.'
+          : 'این گزارش هم‌اکنون در انتظار بررسی است.',
+      status: 409,
+    };
+  }
 
   const eligible = getEligibleReportRecipients(db, report.projectId);
   if (!eligible.some((e) => e.userId === params.recipientId)) {
@@ -86,13 +108,24 @@ export function reviewReportAction(
     reviewerId: string;
     action: 'approved' | 'rejected' | 'needs_revision';
     reason?: string;
+    projectId?: string;
   }
 ): { ok: true; report: Report } | { ok: false; error: string; status: number } {
-  const report = db.reports.find((r) => r.id === params.reportId);
+  const report = db.reports.find(
+    (r) => r.id === params.reportId && (!params.projectId || r.projectId === params.projectId)
+  );
   if (!report) return { ok: false, error: 'گزارش یافت نشد.', status: 404 };
 
   if (!hasProjectPermission(db, params.reviewerId, report.projectId, 'approve_changes')) {
     return { ok: false, error: 'مجوز بررسی و تأیید گزارش در این پروژه را ندارید.', status: 403 };
+  }
+
+  if (report.status !== 'pending_review') {
+    return {
+      ok: false,
+      error: 'فقط گزارش‌های در وضعیت «در انتظار بررسی» قابل تأیید یا رد هستند.',
+      status: 409,
+    };
   }
 
   if (
@@ -319,7 +352,9 @@ export function reviewDecisionAction(
 
     // If linked cost estimate exists, approve and preserve its version atomically
     if (decision.linkedEstimateId) {
-      const est = db.costEstimates.find((e) => e.id === decision.linkedEstimateId);
+      const est = db.costEstimates.find(
+        (e) => e.id === decision.linkedEstimateId && e.projectId === decision.projectId
+      );
       if (est && est.status !== 'approved') {
         est.status = 'approved';
         est.versions.push({

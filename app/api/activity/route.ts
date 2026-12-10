@@ -60,6 +60,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'شرح رویداد فعالیت الزامی است.' }, { status: 400 });
   }
 
+  if (body.projectId && !hasProjectPermission(auth.db, auth.user.id, body.projectId, 'view_project')) {
+    return NextResponse.json(
+      { error: 'شما مجوز ثبت رویداد برای این پروژه را ندارید.' },
+      { status: 403 }
+    );
+  }
+
   // Client-submitted events can ONLY be browser_observed or user_reported (never spoof server_observed!)
   const safeSource: ActivitySource =
     body.source === 'browser_observed' ? 'browser_observed' : 'user_reported';
@@ -75,15 +82,15 @@ export async function POST(req: NextRequest) {
       actionLabel: sanitizeActivityDetail(body.actionLabel!.trim()),
       outcome: isOutageReport ? 'unknown' : body.outcome || 'failed',
       source: safeSource,
-      // Critical policy: unverified user outage reports are preserved as 'unknown' ('نامشخص')
-      verificationStatus: isOutageReport ? 'unknown' : 'verified',
+      // Critical policy: client-submitted events are NEVER trusted as server-verified
+      verificationStatus: 'unknown',
       referenceType: body.referenceType,
       referenceId: body.referenceId,
       detail: sanitizeActivityDetail(
         body.detail?.trim() ||
           (isOutageReport
             ? 'گزارش‌شده توسط کاربر — وضعیت تأیید قطعی سامانه: نامشخص (عدم مشاهده مستقیم توسط سرور).'
-            : 'تغییر وضعیت اتصال مشاهده‌شده در مرورگر.')
+            : 'تغییر وضعیت اتصال مشاهده‌شده در مرورگر — بدون تأیید سمت سرور.')
       ),
       createdAt: new Date().toISOString(),
     };

@@ -227,6 +227,7 @@ export async function POST(req: NextRequest) {
         audioBase64: buf.toString('base64'),
         mimeType: meeting.audioMimeType || 'audio/wav',
         title: meeting.title,
+        aiSettings: auth.db.aiSettings,
       });
       const updated = await mutateDatabase((db) => {
         const m = db.meetings.find((item) => item.id === body.meetingId);
@@ -276,7 +277,7 @@ export async function POST(req: NextRequest) {
       if (!body.projectId || !body.messageId) {
         return NextResponse.json({ error: 'شناسه پیام صوتی الزامی است.' }, { status: 400 });
       }
-      const access = requireProjectAccess(req, body.projectId, 'access_meetings', auth.db);
+      const access = requireProjectAccess(req, body.projectId, 'view_project', auth.db);
       if ('errorStatus' in access) {
         return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
       }
@@ -286,14 +287,24 @@ export async function POST(req: NextRequest) {
       if (!msg || !msg.audioFileId) {
         return NextResponse.json({ error: 'پیام صوتی یافت نشد.' }, { status: 404 });
       }
+      const ch = auth.db.chatChannels.find(
+        (c) => c.id === msg.channelId && c.projectId === body.projectId
+      );
+      if (!ch || !ch.participantIds.includes(access.user.id)) {
+        return NextResponse.json(
+          { error: 'شما عضو این کانال چت نیستید و مجوز پیاده‌سازی این پیام را ندارید.' },
+          { status: 403 }
+        );
+      }
       const buf = readUploadedBuffer(msg.audioFileId);
       if (!buf) {
         return NextResponse.json({ error: 'فایل صوتی یافت نشد.' }, { status: 404 });
       }
       const segs = await transcribeAudioWithGemini({
         audioBase64: buf.toString('base64'),
-        mimeType: 'audio/wav',
+        mimeType: msg.audioMimeType || 'audio/webm',
         title: 'پیام صوتی چت داخلی',
+        aiSettings: auth.db.aiSettings,
       });
       const text = segs.map((s) => s.text).join(' ');
       const updated = await mutateDatabase((db) => {
@@ -405,6 +416,15 @@ export async function POST(req: NextRequest) {
       const access = requireProjectAccess(req, body.projectId, 'manage_members', auth.db);
       if ('errorStatus' in access) {
         return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
+      const isProjectMember = auth.db.memberships.some(
+        (m) => m.projectId === body.projectId && m.userId === body.userId
+      );
+      if (!isProjectMember) {
+        return NextResponse.json(
+          { error: 'کاربر انتخاب‌شده عضو این پروژه نیست.' },
+          { status: 403 }
+        );
       }
       const targetUser = auth.db.users.find((u) => u.id === body.userId);
       const rubric = auth.db.rubrics.find((r) => r.discipline === body.discipline);

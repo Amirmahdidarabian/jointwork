@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireProjectAccess } from '@/lib/auth';
-import { mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import { requireAuth, requireProjectAccess } from '@/lib/auth';
+import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
 import {
   canFinalizePurchase,
   computeInvoiceDataHash,
@@ -15,6 +15,8 @@ import type {
   PurchaseInvoice,
   PurchaseRecord,
 } from '@/lib/types';
+
+const MAX_INVOICE_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
 
 function refreshProjectDiscrepancies(db: DatabaseState, projectId: string): void {
   const projectPurchases = db.purchases.filter((p) => p.projectId === projectId);
@@ -38,6 +40,18 @@ export async function POST(req: NextRequest) {
 
   // Multipart upload for invoice attachment (PDF/JPG/PNG) or manual verification evidence
   if (contentType.includes('multipart/form-data')) {
+    const auth = requireAuth(req);
+    if ('errorStatus' in auth) {
+      return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
+    }
+    const contentLength = Number(req.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_INVOICE_FILE_BYTES + 2 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'حجم فایل فاکتور نباید بیشتر از ۲۰ مگابایت باشد.' },
+        { status: 413 }
+      );
+    }
+
     const formData = await req.formData();
     const action = String(formData.get('action') || 'upload_invoice_file');
     const projectId = String(formData.get('projectId') || '');
@@ -50,7 +64,7 @@ export async function POST(req: NextRequest) {
     }
 
     const requiredPerm = action === 'verify_invoice_manual' ? 'verify_invoices' : 'manage_procurement';
-    const access = requireProjectAccess(req, projectId, requiredPerm);
+    const access = requireProjectAccess(req, projectId, requiredPerm, auth.db);
     if ('errorStatus' in access) {
       return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
     }
@@ -69,12 +83,12 @@ export async function POST(req: NextRequest) {
     }
 
     const buf = Buffer.from(await file.arrayBuffer());
-    if (buf.length > 20 * 1024 * 1024) {
-      return NextResponse.json({ error: 'حجم فایل نباید بیشتر از ۲۰ مگابایت باشد.' }, { status: 400 });
+    if (buf.length > MAX_INVOICE_FILE_BYTES) {
+      return NextResponse.json({ error: 'حجم فایل نباید بیشتر از ۲۰ مگابایت باشد.' }, { status: 413 });
     }
 
     const ext = lowerName.split('.').pop() || 'pdf';
-    const storageKey = saveUploadedBuffer(`inv_${Date.now()}.${ext}`, buf);
+    const storageKey = saveUploadedBuffer(createUniqueStorageKey('inv', ext), buf);
     const mimeType =
       ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
 
@@ -368,7 +382,8 @@ export async function POST(req: NextRequest) {
   }
 
   if (body.action === 'add_delivery') {
-    if (!body.purchaseId || !body.quantity || Number(body.quantity) <= 0) {
+    const qty = Number(body.quantity);
+    if (!body.purchaseId || !Number.isFinite(qty) || qty <= 0) {
       return NextResponse.json({ error: 'شناسه خرید و مقدار تحویل معتبر الزامی است.' }, { status: 400 });
     }
     const purchase = await mutateDatabase((db) => {
@@ -379,7 +394,7 @@ export async function POST(req: NextRequest) {
       rec.deliveries.push({
         id: `dlv_${Date.now()}`,
         deliveryDate: body.deliveryDate || now.slice(0, 10),
-        quantity: Number(body.quantity),
+        quantity: qty,
         note: body.note?.trim() || 'تحویل جزئی در کارگاه',
         recordedBy: access.user.id,
         recordedAt: now,
@@ -393,7 +408,8 @@ export async function POST(req: NextRequest) {
   }
 
   if (body.action === 'record_usage') {
-    if (!body.purchaseId || !body.quantity || Number(body.quantity) <= 0 || !body.location?.trim()) {
+    const qty = Number(body.quantity);
+    if (!body.purchaseId || !Number.isFinite(qty) || qty <= 0 || !body.location?.trim()) {
       return NextResponse.json({ error: 'قلم خرید، مقدار مصرف و محل نصب/مصرف الزامی است.' }, { status: 400 });
     }
     const outcome = await mutateDatabase((db) => {
@@ -407,7 +423,7 @@ export async function POST(req: NextRequest) {
         purchaseId: purchase.id,
         relatedTaskId: body.relatedTaskId || purchase.relatedTaskId,
         location: body.location!.trim(),
-        quantity: Number(body.quantity),
+        quantity: qty,
         usageDate: body.usageDate || now.slice(0, 10),
         note: body.note?.trim(),
         recordedBy: access.user.id,
@@ -427,12 +443,38 @@ export async function POST(req: NextRequest) {
     if (!body.sellerName?.trim() || !body.invoiceNumber?.trim()) {
       return NextResponse.json({ error: 'نام فروشنده و شماره فاکتور الزامی است.' }, { status: 400 });
     }
-    const invoice = await mutateDatabase((db) => {
+    if (body.totalAmountRial !== undefined) {
+      const amt = Number(body.totalAmountRial);
+      if (!Number.isFinite(amt) || amt < 0) {
+        return NextResponse.json({ error: 'مبلغ کل فاکتور معتبر نیست.' }, { status: 400 });
+      }
+    }
+    const outcome = await mutateDatabase((db) => {
       let inv = body.invoiceId
         ? db.purchaseInvoices.find((i) => i.id === body.invoiceId && i.projectId === body.projectId)
         : undefined;
       const taxId = (body.taxInvoiceId || '').trim();
       const taxValid = isValidTaxInvoiceIdFormat(taxId);
+
+      // Strictly scope allocations to purchases belonging to this project
+      const validAllocations = Array.isArray(body.allocations)
+        ? body.allocations.filter((alloc) =>
+            db.purchases.some(
+              (item) => item.id === alloc.purchaseId && item.projectId === body.projectId
+            )
+          )
+        : undefined;
+
+      if (
+        Array.isArray(body.allocations) &&
+        body.allocations.length > 0 &&
+        validAllocations!.length !== body.allocations.length
+      ) {
+        return {
+          error: 'یکی از ردیف‌های خرید تخصیص‌داده‌شده متعلق به این پروژه نیست.',
+          status: 400 as const,
+        };
+      }
 
       if (inv) {
         const beforeHash = computeInvoiceDataHash(inv);
@@ -442,10 +484,12 @@ export async function POST(req: NextRequest) {
         inv.totalAmountRial = Math.max(0, Math.round(Number(body.totalAmountRial ?? inv.totalAmountRial)));
         inv.taxInvoiceId = taxId;
         inv.preliminaryChecks.taxIdFormatValid = taxValid;
-        if (Array.isArray(body.allocations) && body.allocations.length > 0) {
-          inv.allocations = body.allocations;
-          for (const alloc of body.allocations) {
-            const p = db.purchases.find((item) => item.id === alloc.purchaseId);
+        if (validAllocations && validAllocations.length > 0) {
+          inv.allocations = validAllocations;
+          for (const alloc of validAllocations) {
+            const p = db.purchases.find(
+              (item) => item.id === alloc.purchaseId && item.projectId === body.projectId
+            );
             if (p) p.invoiceId = inv.id;
           }
         }
@@ -464,8 +508,8 @@ export async function POST(req: NextRequest) {
           ? db.purchases.find((p) => p.id === body.purchaseId && p.projectId === body.projectId)
           : undefined;
         const allocations =
-          Array.isArray(body.allocations) && body.allocations.length > 0
-            ? body.allocations
+          validAllocations && validAllocations.length > 0
+            ? validAllocations
             : purchase
               ? [
                   {
@@ -498,7 +542,9 @@ export async function POST(req: NextRequest) {
         };
         db.purchaseInvoices.unshift(inv);
         for (const alloc of allocations) {
-          const p = db.purchases.find((item) => item.id === alloc.purchaseId);
+          const p = db.purchases.find(
+            (item) => item.id === alloc.purchaseId && item.projectId === body.projectId
+          );
           if (p) p.invoiceId = inv.id;
         }
       }
@@ -516,10 +562,13 @@ export async function POST(req: NextRequest) {
         : undefined;
 
       refreshProjectDiscrepancies(db, body.projectId!);
-      return inv;
+      return { invoice: inv };
     });
 
-    return NextResponse.json({ invoice });
+    if ('error' in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+    }
+    return NextResponse.json({ invoice: outcome.invoice });
   }
 
   if (body.action === 'verify_invoice') {
@@ -527,10 +576,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'شناسه فاکتور الزامی است.' }, { status: 400 });
     }
 
+    const existingInv = access.db.purchaseInvoices.find(
+      (i) => i.id === body.invoiceId && i.projectId === body.projectId
+    );
+    if (!existingInv) {
+      return NextResponse.json({ error: 'فاکتور یافت نشد.' }, { status: 404 });
+    }
+    if (!existingInv.attachmentFileId) {
+      return NextResponse.json(
+        { error: 'پیش از تأیید فاکتور، فایل فاکتور (PDF/JPG/PNG) باید بارگذاری شده باشد.' },
+        { status: 400 }
+      );
+    }
+
+    let derivedResult: 'verified' | 'discrepancy' =
+      body.result === 'discrepancy' ? 'discrepancy' : 'verified';
+    let verificationNote = (body.note || '').trim();
+
     // Automated provider verification ONLY if explicitly configured
     if (body.method === 'tax_provider_api') {
-      const providerUrl = process.env.TAX_VERIFICATION_API_URL;
-      if (!providerUrl || providerUrl.trim().length < 8) {
+      const providerUrl = process.env.TAX_VERIFICATION_API_URL?.trim();
+      const providerApiKey =
+        process.env.TAX_VERIFICATION_API_KEY?.trim() ||
+        process.env.TAX_VERIFICATION_API_TOKEN?.trim();
+
+      if (!providerUrl || providerUrl.length < 8) {
         return NextResponse.json(
           {
             error:
@@ -540,17 +610,32 @@ export async function POST(req: NextRequest) {
           { status: 503 }
         );
       }
-      // Call configured external provider honestly
+
+      if (!existingInv.taxInvoiceId || !isValidTaxInvoiceIdFormat(existingInv.taxInvoiceId)) {
+        return NextResponse.json(
+          {
+            error:
+              'برای استعلام خودکار مالیاتی، ثبت شماره مالیاتی معتبر (۲۲ کاراکتر) روی فاکتور الزامی است.',
+          },
+          { status: 400 }
+        );
+      }
+
+      // Call configured external provider with real invoice metadata and derive result strictly from its response
       try {
         const providerRes = await fetch(providerUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(process.env.TAX_VERIFICATION_API_TOKEN
-              ? { Authorization: `Bearer ${process.env.TAX_VERIFICATION_API_TOKEN}` }
-              : {}),
+            ...(providerApiKey ? { Authorization: `Bearer ${providerApiKey}` } : {}),
           },
-          body: JSON.stringify({ invoiceId: body.invoiceId }),
+          body: JSON.stringify({
+            taxInvoiceId: existingInv.taxInvoiceId,
+            invoiceNumber: existingInv.invoiceNumber,
+            sellerName: existingInv.sellerName,
+            totalAmountRial: existingInv.totalAmountRial,
+            invoiceDate: existingInv.invoiceDate,
+          }),
         });
         if (!providerRes.ok) {
           return NextResponse.json(
@@ -561,6 +646,48 @@ export async function POST(req: NextRequest) {
             { status: 502 }
           );
         }
+        const providerData = (await providerRes.json().catch(() => null)) as {
+          verified?: boolean;
+          status?: string;
+          taxInvoiceId?: string;
+          totalAmountRial?: number;
+          trackingCode?: string;
+          message?: string;
+        } | null;
+
+        if (!providerData || typeof providerData !== 'object') {
+          return NextResponse.json(
+            {
+              error:
+                'ساختار پاسخ سرویس استعلام مالیاتی معتبر نبود. وضعیت فاکتور بدون تغییر حفظ شد.',
+            },
+            { status: 502 }
+          );
+        }
+
+        const taxIdMatches =
+          !providerData.taxInvoiceId ||
+          providerData.taxInvoiceId.trim().toUpperCase() ===
+            existingInv.taxInvoiceId.trim().toUpperCase();
+        const amountMatches =
+          providerData.totalAmountRial === undefined ||
+          Math.abs(Number(providerData.totalAmountRial) - existingInv.totalAmountRial) <= 1;
+        const providerConfirmed =
+          providerData.verified === true ||
+          providerData.status === 'verified' ||
+          providerData.status === 'valid';
+
+        derivedResult =
+          providerConfirmed && taxIdMatches && amountMatches ? 'verified' : 'discrepancy';
+        const trackingSuffix = providerData.trackingCode
+          ? ` (کد پیگیری: ${providerData.trackingCode})`
+          : '';
+        verificationNote =
+          providerData.message?.trim() ||
+          verificationNote ||
+          (derivedResult === 'verified'
+            ? `استعلام خودکار مالیاتی تأیید شد${trackingSuffix}`
+            : `عدم انطباق در پاسخ سرویس استعلام مالیاتی${trackingSuffix}`);
       } catch {
         return NextResponse.json(
           {
@@ -570,10 +697,8 @@ export async function POST(req: NextRequest) {
           { status: 502 }
         );
       }
-    }
-
-    // Documented manual verification by authorized finance reviewer
-    if (!body.note || body.note.trim().length < 4) {
+    } else if (verificationNote.length < 4) {
+      // Documented manual verification by authorized finance reviewer
       return NextResponse.json(
         { error: 'ثبت شرح مستند نتیجه بررسی (شماره پیگیری یا مرجع استعلام) الزامی است.' },
         { status: 400 }
@@ -591,7 +716,7 @@ export async function POST(req: NextRequest) {
           status: 400 as const,
         };
       }
-      const resVal = body.result === 'discrepancy' ? 'discrepancy' : 'verified';
+      const resVal = derivedResult;
       inv.status = resVal;
       if (resVal === 'verified') {
         inv.verifiedAttachmentVersion = inv.attachmentVersion;
@@ -605,7 +730,7 @@ export async function POST(req: NextRequest) {
         verifierId: access.user.id,
         method: body.method || 'manual_documented',
         result: resVal,
-        note: body.note!.trim(),
+        note: verificationNote,
         evidenceFileId: body.evidenceFileId,
         evidenceFileName: body.evidenceFileName,
         attachmentVersion: inv.attachmentVersion,

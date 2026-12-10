@@ -131,7 +131,11 @@ export function hasProjectPermission(
 
 export function getAccessibleProjects(db: DatabaseState, userId: string): Project[] {
   const allowedIds = new Set(
-    db.memberships.filter((m) => m.userId === userId).map((m) => m.projectId)
+    db.memberships
+      .filter(
+        (m) => m.userId === userId && hasProjectPermission(db, userId, m.projectId, 'view_project')
+      )
+      .map((m) => m.projectId)
   );
   return db.projects.filter((p) => allowedIds.has(p.id));
 }

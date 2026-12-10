@@ -87,7 +87,7 @@ function formatBytesGB(bytes?: number): string {
 }
 
 export default function SettingsPage() {
-  const { state, apiFetch, updateAppearance, refresh, logout, showToast } = useJointwork();
+  const { state, apiFetch, updateAppearance, refresh, logout, syncAuthToken, showToast } = useJointwork();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -246,12 +246,15 @@ export default function SettingsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const json = (await res.json().catch(() => ({}))) as { error?: string; token?: string };
       if (!res.ok) throw new Error(json.error || 'خطا در تغییر رمز عبور');
+      if (json.token) {
+        syncAuthToken(json.token);
+      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
-      showToast('رمز عبور حساب شما با موفقیت تغییر یافت.');
+      showToast('رمز عبور حساب شما با موفقیت تغییر یافت و نشست‌های قبلی باطل شدند.');
     } catch (err) {
       setPwError(err instanceof Error ? err.message : 'خطا در تغییر رمز عبور');
     } finally {
@@ -267,6 +270,8 @@ export default function SettingsPage() {
     fontPairing: 'sultan_nazanin' as FontPairingId,
     compactDensity: false,
   };
+  const canManageAi =
+    state.projects.length === 0 || Object.values(state.myRoles).includes('project_manager');
 
   return (
     <div className="space-y-6">
@@ -538,10 +543,16 @@ export default function SettingsPage() {
             </span>
           </label>
 
+          {!canManageAi && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+              تغییر تنظیمات موتور هوش مصنوعی سامانه فقط توسط مدیران پروژه مجاز است؛ نمایش فعلی فقط‌خواندنی است.
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2.5 pt-2">
             <button
               type="submit"
-              disabled={savingAi}
+              disabled={savingAi || !canManageAi}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs font-bold hover:bg-[#0A6261] disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
@@ -549,7 +560,7 @@ export default function SettingsPage() {
             </button>
             <button
               type="button"
-              disabled={testingModel || !selectedModel.trim()}
+              disabled={testingModel || !selectedModel.trim() || !canManageAi}
               onClick={() => void handleTestModel()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50"
             >

@@ -9,6 +9,7 @@ import {
   addWorkdays,
   diffWorkdays,
   formatJalaliShort,
+  getTodayISODate,
   nextWorkday,
   toPersianDigits,
 } from './jalali';
@@ -310,7 +311,7 @@ export function previewScheduleChange(params: {
     const now = new Date().toISOString();
     createdTaskId = `tsk_preview_new`;
     const predIds = spec.newTaskPredecessorIds ?? [];
-    let start = '2026-12-06';
+    let start = tasks[0]?.startDate || getTodayISODate();
     for (const pid of predIds) {
       const pred = candidateTasks.find((t) => t.id === pid);
       if (pred) {

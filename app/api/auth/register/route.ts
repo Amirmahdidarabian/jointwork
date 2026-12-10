@@ -102,6 +102,7 @@ export async function POST(req: NextRequest) {
       avatarColor,
       weeklyCapacityHours: 40,
       isFinanceReviewer: true,
+      sessionVersion: 1,
       createdAt: now,
     };
 
@@ -125,7 +126,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: outcome.error }, { status: outcome.status });
   }
 
-  const token = signSessionToken(outcome.user.id);
+  const token = signSessionToken(outcome.user.id, Date.now(), outcome.user.sessionVersion ?? 1);
   const res = NextResponse.json(
     {
       authenticated: true,

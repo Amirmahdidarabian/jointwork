@@ -17,6 +17,7 @@ import {
 import { useJointwork } from './JointworkProvider';
 import { PageHeader, ErrorBanner } from './ui/JointworkPrimitives';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
+import { getTodayISODate } from '@/lib/jalali';
 import type { Project, ProjectRole, ProjectStatus } from '@/lib/types';
 
 export function ProjectFormView({ existing }: { existing?: Project }) {
@@ -24,7 +25,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
   const { state, apiFetch, refresh, showToast } = useJointwork();
   const [title, setTitle] = useState(existing?.title || '');
   const [projectType, setProjectType] = useState(existing?.projectType || 'مسکونی');
-  const [startDate, setStartDate] = useState(existing?.startDate || '2026-12-06');
+  const [startDate, setStartDate] = useState(existing?.startDate || getTodayISODate());
   const [targetDurationDays, setTargetDurationDays] = useState(existing?.targetDurationDays || 120);
   const [managerId, setManagerId] = useState(
     existing?.managerId || state?.currentUser.id || ''

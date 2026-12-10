@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireProjectAccess } from '@/lib/auth';
+import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
-import { addWorkdays, formatJalaliShort, toPersianDigits } from '@/lib/jalali';
+import { addWorkdays, formatJalaliShort, getTodayISODate, isValidISODate, toPersianDigits } from '@/lib/jalali';
+import { hasProjectPermission } from '@/lib/rbac';
 import { recommendAssignees } from '@/lib/recommendations';
 import { detectDependencyCycle, recalculateProjectSchedule } from '@/lib/scheduler';
 import type { DisciplineKey, Task, TaskLockType, TaskPriority, TaskStatus } from '@/lib/types';
@@ -19,7 +20,10 @@ export async function GET(req: NextRequest) {
 
   if (searchParams.get('recommend') === '1') {
     const discipline = (searchParams.get('discipline') as DisciplineKey) || 'architecture';
-    const startDate = searchParams.get('startDate') || '2026-12-06';
+    const startDate =
+      searchParams.get('startDate') && isValidISODate(searchParams.get('startDate')!)
+        ? searchParams.get('startDate')!
+        : getTodayISODate();
     const endDate = searchParams.get('endDate') || addWorkdays(startDate, 4);
     const estHoursRaw = searchParams.get('estimatedHours');
     const estimatedHours = estHoursRaw ? Number(estHoursRaw) : 16;
@@ -98,12 +102,15 @@ export async function POST(req: NextRequest) {
       const proj = db.projects.find((p) => p.id === body.projectId);
       const phaseId =
         body.phaseId || db.phases.find((p) => p.projectId === body.projectId)?.id || '';
+      if (body.phaseId && !db.phases.some((p) => p.id === body.phaseId && p.projectId === body.projectId)) {
+        return { error: 'فاز انتخاب‌شده متعلق به این پروژه نیست.', status: 400 as const };
+      }
       const existingTasks = db.tasks.filter((t) => t.projectId === body.projectId);
 
       // Start batch right after the last task in this phase (or project start date)
       const phaseExisting = existingTasks.filter((t) => t.phaseId === phaseId);
       const baseStart =
-        body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)
+        body.startDate && isValidISODate(body.startDate)
           ? body.startDate
           : phaseExisting.length > 0
             ? addWorkdays(
@@ -113,7 +120,7 @@ export async function POST(req: NextRequest) {
                 ),
                 1
               )
-            : proj?.startDate || '2026-12-06';
+            : proj?.startDate || getTodayISODate();
 
       const createdTasks: Task[] = [];
       let cursorStart = baseStart;
@@ -220,12 +227,33 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'پروژه و عنوان کار الزامی است.' }, { status: 400 });
   }
 
-  const duration = Math.max(1, Math.min(180, Math.round(Number(body.durationDays) || 3)));
-  const startDate = body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate) ? body.startDate : '2026-12-06';
+  if (body.startDate !== undefined && !isValidISODate(body.startDate)) {
+    return NextResponse.json({ error: 'فرمت یا تقویم تاریخ شروع معتبر نیست.' }, { status: 400 });
+  }
+  if (body.durationDays !== undefined) {
+    const rawDur = Number(body.durationDays);
+    if (!Number.isFinite(rawDur) || rawDur < 1 || rawDur > 365) {
+      return NextResponse.json({ error: 'مدت کار باید بین ۱ تا ۳۶۵ روز کاری باشد.' }, { status: 400 });
+    }
+  }
+  if (body.estimatedHours !== undefined && body.estimatedHours !== null) {
+    const rawHrs = Number(body.estimatedHours);
+    if (!Number.isFinite(rawHrs) || rawHrs < 0 || rawHrs > 20000) {
+      return NextResponse.json({ error: 'برآورد نفرساعت نامعتبر است.' }, { status: 400 });
+    }
+  }
+
+  const duration = Math.max(1, Math.min(365, Math.round(Number(body.durationDays) || 3)));
+  const projectDefaultStart =
+    access.db.projects.find((p) => p.id === body.projectId)?.startDate || getTodayISODate();
+  const startDate = body.startDate && isValidISODate(body.startDate) ? body.startDate : projectDefaultStart;
   const endDate = addWorkdays(startDate, duration - 1);
 
   const outcome = await mutateDatabase((db) => {
     const now = new Date().toISOString();
+    if (body.phaseId && !db.phases.some((p) => p.id === body.phaseId && p.projectId === body.projectId)) {
+      return { error: 'فاز انتخاب‌شده متعلق به این پروژه نیست.', status: 400 as const };
+    }
     const phaseId =
       body.phaseId || db.phases.find((p) => p.projectId === body.projectId)?.id || '';
     const lockType: TaskLockType = body.lockType || 'none';
@@ -395,21 +423,91 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: 'شناسه کار و پروژه الزامی است.' }, { status: 400 });
   }
 
-  const isProgressOnly =
-    !body.reviseLock &&
-    body.assigneeId === undefined &&
-    body.dependencyIds === undefined &&
-    body.durationDays === undefined &&
-    body.startDate === undefined &&
-    body.title === undefined;
+  const auth = requireAuth(req);
+  if ('errorStatus' in auth) {
+    return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
+  }
 
-  const access = requireProjectAccess(
-    req,
+  const canAssign = hasProjectPermission(auth.db, auth.user.id, body.projectId, 'assign_tasks');
+  const canUpdateProgress = hasProjectPermission(
+    auth.db,
+    auth.user.id,
     body.projectId,
-    isProgressOnly ? 'update_progress' : 'assign_tasks'
+    'update_progress'
   );
-  if ('errorStatus' in access) {
-    return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+
+  const hasManagerOnlyFields =
+    Boolean(body.reviseLock) ||
+    body.lockType !== undefined ||
+    body.lockedDateTime !== undefined ||
+    body.lockRevisionReason !== undefined ||
+    body.title !== undefined ||
+    body.description !== undefined ||
+    body.phaseId !== undefined ||
+    body.discipline !== undefined ||
+    body.assigneeId !== undefined ||
+    body.priority !== undefined ||
+    body.startDate !== undefined ||
+    body.durationDays !== undefined ||
+    body.scheduledStartTime !== undefined ||
+    body.scheduledEndTime !== undefined ||
+    body.estimatedHours !== undefined ||
+    body.dependencyIds !== undefined ||
+    body.status === 'completed';
+
+  if (hasManagerOnlyFields) {
+    if (!canAssign) {
+      return NextResponse.json(
+        { error: 'شما فقط مجوز ثبت پیشرفت کارهای خود را دارید و نمی‌توانید مشخصات مدیریتی یا تکمیل نهایی کار را تغییر دهید.' },
+        { status: 403 }
+      );
+    }
+  } else if (!canAssign && !canUpdateProgress) {
+    return NextResponse.json(
+      { error: 'شما مجوز لازم برای ثبت پیشرفت کار در این پروژه را ندارید.' },
+      { status: 403 }
+    );
+  }
+
+  const VALID_STATUSES: TaskStatus[] = [
+    'not_started',
+    'in_progress',
+    'pending_review',
+    'completed',
+    'overdue',
+  ];
+  const VALID_PRIORITIES: TaskPriority[] = ['high', 'medium', 'low'];
+  const VALID_DISCIPLINES: DisciplineKey[] = ['architecture', 'civil', 'mep', 'electrical'];
+
+  if (body.status !== undefined && !VALID_STATUSES.includes(body.status)) {
+    return NextResponse.json({ error: 'وضعیت کار معتبر نیست.' }, { status: 400 });
+  }
+  if (body.priority !== undefined && !VALID_PRIORITIES.includes(body.priority)) {
+    return NextResponse.json({ error: 'اولویت کار معتبر نیست.' }, { status: 400 });
+  }
+  if (body.discipline !== undefined && !VALID_DISCIPLINES.includes(body.discipline)) {
+    return NextResponse.json({ error: 'رشته تخصصی کار معتبر نیست.' }, { status: 400 });
+  }
+  if (body.progress !== undefined) {
+    const num = Number(body.progress);
+    if (!Number.isFinite(num) || num < 0 || num > 100) {
+      return NextResponse.json({ error: 'درصد پیشرفت باید عددی بین ۰ تا ۱۰۰ باشد.' }, { status: 400 });
+    }
+  }
+  if (body.durationDays !== undefined) {
+    const dur = Number(body.durationDays);
+    if (!Number.isFinite(dur) || dur < 1 || dur > 365) {
+      return NextResponse.json({ error: 'مدت کار باید بین ۱ تا ۳۶۵ روز کاری باشد.' }, { status: 400 });
+    }
+  }
+  if (body.estimatedHours !== undefined && body.estimatedHours !== null) {
+    const hrs = Number(body.estimatedHours);
+    if (!Number.isFinite(hrs) || hrs < 0 || hrs > 20000) {
+      return NextResponse.json({ error: 'برآورد نفرساعت نامعتبر است.' }, { status: 400 });
+    }
+  }
+  if (body.startDate !== undefined && !isValidISODate(body.startDate)) {
+    return NextResponse.json({ error: 'فرمت یا تقویم تاریخ شروع معتبر نیست.' }, { status: 400 });
   }
 
   if (body.reviseLock && (!body.lockRevisionReason || body.lockRevisionReason.trim().length < 3)) {
@@ -423,94 +521,116 @@ export async function PATCH(req: NextRequest) {
     const task = db.tasks.find((t) => t.id === body.id && t.projectId === body.projectId);
     if (!task) return { error: 'کار مورد نظر یافت نشد.', status: 404 as const };
 
+    // Non-managers can ONLY update progress on tasks assigned to themselves
+    if (!canAssign && task.assigneeId !== auth.user.id) {
+      return {
+        error: 'شما فقط می‌توانید پیشرفت کارهای محول‌شده به خودتان را ثبت یا به‌روزرسانی کنید.',
+        status: 403 as const,
+      };
+    }
+
+    if (
+      body.phaseId &&
+      !db.phases.some((ph) => ph.id === body.phaseId && ph.projectId === body.projectId)
+    ) {
+      return { error: 'فاز انتخاب‌شده متعلق به این پروژه نیست.', status: 400 as const };
+    }
+
     const now = new Date().toISOString();
     const prevSummary = `${task.status} (${toPersianDigits(task.progress)}٪)`;
 
-    if (body.title?.trim()) task.title = body.title.trim();
-    if (body.description !== undefined) task.description = body.description.trim();
-    if (body.phaseId) task.phaseId = body.phaseId;
-    if (body.discipline) task.discipline = body.discipline;
-    if (body.assigneeId !== undefined) task.assigneeId = body.assigneeId;
-    if (body.priority) task.priority = body.priority;
+    // Build candidate task clone BEFORE mutating db so cycle errors leave db 100% untouched
+    const candidate: Task = {
+      ...task,
+      dependencyIds: [...task.dependencyIds],
+      subtasks: task.subtasks.map((s) => ({ ...s })),
+      lockHistory: task.lockHistory ? [...task.lockHistory] : undefined,
+    };
+
+    if (canAssign) {
+      if (body.title?.trim()) candidate.title = body.title.trim();
+      if (body.description !== undefined) candidate.description = body.description.trim();
+      if (body.phaseId) candidate.phaseId = body.phaseId;
+      if (body.discipline) candidate.discipline = body.discipline;
+      if (body.assigneeId !== undefined) candidate.assigneeId = body.assigneeId;
+      if (body.priority) candidate.priority = body.priority;
+      if (body.estimatedHours !== undefined) candidate.estimatedHours = body.estimatedHours;
+      if (body.scheduledStartTime) candidate.scheduledStartTime = body.scheduledStartTime;
+      if (body.scheduledEndTime) candidate.scheduledEndTime = body.scheduledEndTime;
+      if (body.startDate && isValidISODate(body.startDate)) {
+        if (!candidate.lockType || candidate.lockType === 'none' || body.reviseLock) {
+          candidate.startDate = body.startDate;
+        }
+      }
+      if (body.durationDays !== undefined) {
+        candidate.durationDays = Math.max(1, Math.min(365, Math.round(Number(body.durationDays))));
+      }
+      if (Array.isArray(body.dependencyIds)) {
+        const projectTaskIdSet = new Set(
+          db.tasks.filter((t) => t.projectId === task.projectId).map((t) => t.id)
+        );
+        candidate.dependencyIds = body.dependencyIds.filter(
+          (dep) => dep !== task.id && projectTaskIdSet.has(dep)
+        );
+      }
+    }
+
     if (body.progress !== undefined) {
-      task.progress = Math.min(100, Math.max(0, Math.round(Number(body.progress))));
+      candidate.progress = Math.min(100, Math.max(0, Math.round(Number(body.progress))));
     }
     if (body.status) {
-      task.status = body.status;
-      if (body.status === 'completed' && !task.actualEndDate) {
-        task.actualEndDate = now.slice(0, 10);
+      candidate.status = body.status;
+      if (body.status === 'completed' && !candidate.actualEndDate) {
+        candidate.actualEndDate = now.slice(0, 10);
       }
     }
     if (body.submitCompletion) {
-      task.status = 'pending_review';
-      task.progress = 100;
-      task.completionNote = body.completionNote?.trim() || task.completionNote;
+      candidate.status = 'pending_review';
+      candidate.progress = 100;
+      candidate.completionNote = body.completionNote?.trim() || candidate.completionNote;
     }
-    if (body.completionNote !== undefined) task.completionNote = body.completionNote.trim();
-    if (body.blockerNote !== undefined) task.blockerNote = body.blockerNote.trim();
-    if (body.estimatedHours !== undefined) task.estimatedHours = body.estimatedHours;
+    if (body.completionNote !== undefined) candidate.completionNote = body.completionNote.trim();
+    if (body.blockerNote !== undefined) candidate.blockerNote = body.blockerNote.trim();
     if (body.subtasks) {
-      task.subtasks = body.subtasks.map((s, idx) => ({
+      candidate.subtasks = body.subtasks.map((s, idx) => ({
         id: s.id || `st_${Date.now()}_${idx}`,
         title: s.title.trim(),
-        completed: Boolean((s as { completed?: boolean; done?: boolean }).completed ?? (s as { done?: boolean }).done),
+        completed: Boolean(
+          (s as { completed?: boolean; done?: boolean }).completed ?? (s as { done?: boolean }).done
+        ),
       }));
     }
-    if (body.scheduledStartTime) task.scheduledStartTime = body.scheduledStartTime;
-    if (body.scheduledEndTime) task.scheduledEndTime = body.scheduledEndTime;
 
-    if (body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)) {
-      if (!task.lockType || task.lockType === 'none' || body.reviseLock) {
-        task.startDate = body.startDate;
-      }
-    }
-    if (body.durationDays !== undefined) {
-      task.durationDays = Math.max(1, Math.min(180, Math.round(Number(body.durationDays))));
-    }
-    if (Array.isArray(body.dependencyIds)) {
-      task.dependencyIds = body.dependencyIds.filter((dep) => dep !== task.id);
-    }
-
-    if (body.reviseLock && body.lockType) {
-      const prevLockDT = task.lockedDateTime ?? null;
-      task.lockType = body.lockType;
-      task.lockedDateTime = body.lockType === 'none' ? null : (body.lockedDateTime ?? null);
-      task.lockReason = body.lockRevisionReason!.trim();
-      task.lockHistory = task.lockHistory ?? [];
-      task.lockHistory.unshift({
+    const prevLockDT = task.lockedDateTime ?? null;
+    if (canAssign && body.reviseLock && body.lockType) {
+      candidate.lockType = body.lockType;
+      candidate.lockedDateTime = body.lockType === 'none' ? null : (body.lockedDateTime ?? null);
+      candidate.lockReason = body.lockRevisionReason!.trim();
+      candidate.lockHistory = candidate.lockHistory ?? [];
+      candidate.lockHistory.unshift({
         id: `lh_${Date.now()}`,
         lockType: body.lockType,
         previousDateTime: prevLockDT,
-        newDateTime: task.lockedDateTime ?? null,
+        newDateTime: candidate.lockedDateTime ?? null,
         reason: body.lockRevisionReason!.trim(),
-        actorId: access.user.id,
-        createdAt: now,
-      });
-
-      db.auditEvents.unshift({
-        id: `aud_${Date.now()}_lock`,
-        projectId: task.projectId,
-        actorId: access.user.id,
-        actorLabel: access.user.fullName,
-        eventType: 'lock_revised',
-        title: 'اصلاح تاریخ قفل‌شده فعالیت',
-        referenceLabel: task.title,
-        beforeValue: prevLockDT || 'بدون قفل',
-        afterValue: `${task.lockedDateTime || 'حذف قفل'} · دلیل: ${task.lockReason}`,
-        sourceTaskId: task.id,
+        actorId: auth.user.id,
         createdAt: now,
       });
     }
 
-    task.updatedAt = now;
+    candidate.updatedAt = now;
 
-    const projectTasks = db.tasks.filter((t) => t.projectId === task.projectId);
-    const cycle = detectDependencyCycle(projectTasks);
+    // Validate cycle atomically on candidate project tasks BEFORE committing to db
+    const candidateProjectTasks = db.tasks
+      .filter((t) => t.projectId === task.projectId)
+      .map((t) => (t.id === task.id ? candidate : t));
+
+    const cycle = detectDependencyCycle(candidateProjectTasks);
     if (!cycle.ok) {
       return { error: cycle.error || 'وابستگی حلقوی مجاز نیست.', status: 400 as const };
     }
 
-    const recalc = recalculateProjectSchedule(projectTasks);
+    const recalc = recalculateProjectSchedule(candidateProjectTasks);
     db.tasks = db.tasks.filter((t) => t.projectId !== task.projectId).concat(recalc.tasks);
     const proj = db.projects.find((p) => p.id === task.projectId);
     if (proj) {
@@ -518,29 +638,45 @@ export async function PATCH(req: NextRequest) {
       proj.updatedAt = now;
     }
 
+    if (canAssign && body.reviseLock && body.lockType) {
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_lock`,
+        projectId: candidate.projectId,
+        actorId: auth.user.id,
+        actorLabel: auth.user.fullName,
+        eventType: 'lock_revised',
+        title: 'اصلاح تاریخ قفل‌شده فعالیت',
+        referenceLabel: candidate.title,
+        beforeValue: prevLockDT || 'بدون قفل',
+        afterValue: `${candidate.lockedDateTime || 'حذف قفل'} · دلیل: ${candidate.lockReason}`,
+        sourceTaskId: candidate.id,
+        createdAt: now,
+      });
+    }
+
     if (body.submitCompletion && proj) {
       db.notifications.unshift({
         id: `ntf_${Date.now()}_comp`,
-        projectId: task.projectId,
+        projectId: candidate.projectId,
         userId: proj.managerId,
         title: 'ارسال تکمیل کار برای بررسی',
-        body: `${access.user.fullName} تکمیل کار «${task.title}» را برای تأیید ارسال کرد.`,
-        linkHref: `/projects/${task.projectId}/tasks/${task.id}`,
+        body: `${auth.user.fullName} تکمیل کار «${candidate.title}» را برای تأیید ارسال کرد.`,
+        linkHref: `/projects/${candidate.projectId}/tasks/${candidate.id}`,
         category: 'task',
         read: false,
         createdAt: now,
       });
       db.activityEvents.unshift({
         id: `act_${Date.now()}_sub`,
-        projectId: task.projectId,
-        userId: access.user.id,
+        projectId: candidate.projectId,
+        userId: auth.user.id,
         category: 'submission',
-        actionLabel: `ارسال تکمیل کار «${task.title}»`,
+        actionLabel: `ارسال تکمیل کار «${candidate.title}»`,
         outcome: 'success',
         source: 'server_observed',
         verificationStatus: 'verified',
         referenceType: 'task',
-        referenceId: task.id,
+        referenceId: candidate.id,
         detail: body.completionNote?.trim() || 'تکمیل کار برای بررسی مدیر پروژه ثبت شد.',
         createdAt: now,
       });
@@ -549,20 +685,20 @@ export async function PATCH(req: NextRequest) {
     if (!body.reviseLock) {
       db.auditEvents.unshift({
         id: `aud_${Date.now()}_tu`,
-        projectId: task.projectId,
-        actorId: access.user.id,
-        actorLabel: access.user.fullName,
+        projectId: candidate.projectId,
+        actorId: auth.user.id,
+        actorLabel: auth.user.fullName,
         eventType: 'task_updated',
         title: body.submitCompletion ? 'ارسال تکمیل کار برای بررسی' : 'به‌روزرسانی کار',
-        referenceLabel: task.title,
+        referenceLabel: candidate.title,
         beforeValue: prevSummary,
-        afterValue: `${task.status} (${toPersianDigits(task.progress)}٪)`,
-        sourceTaskId: task.id,
+        afterValue: `${candidate.status} (${toPersianDigits(candidate.progress)}٪)`,
+        sourceTaskId: candidate.id,
         createdAt: now,
       });
     }
 
-    const saved = recalc.tasks.find((t) => t.id === task.id) || task;
+    const saved = recalc.tasks.find((t) => t.id === candidate.id) || candidate;
     return { task: saved, conflicts: recalc.conflicts };
   });
 

@@ -37,21 +37,21 @@
 }
 
 @theme inline {
-  --font-sans: "B Nazanin", "Sultan K Medium", var(--font-vazirmatn), Tahoma, sans-serif;
-  --font-display: "Sultan K Medium", "B Nazanin", var(--font-vazirmatn), Tahoma, sans-serif;
+  --font-sans: "B Nazanin", "Sultan K Medium", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
+  --font-display: "Sultan K Medium", "B Nazanin", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
 }
 
 @layer base {
   html {
     direction: rtl;
     font-size: 17px;
-    font-family: "B Nazanin", "Sultan K Medium", var(--font-vazirmatn), Tahoma, sans-serif;
+    font-family: "B Nazanin", "Sultan K Medium", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
     background-color: #f2f6f8;
     color: #0f2537;
   }
 
   body {
-    font-family: "B Nazanin", "Sultan K Medium", var(--font-vazirmatn), Tahoma, sans-serif;
+    font-family: "B Nazanin", "Sultan K Medium", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
     background-color: #f2f6f8;
     color: #0f2537;
     overflow-x: hidden;
@@ -61,7 +61,7 @@
   h2,
   h3,
   .font-display {
-    font-family: "Sultan K Medium", "B Nazanin", var(--font-vazirmatn), Tahoma, sans-serif;
+    font-family: "Sultan K Medium", "B Nazanin", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
     letter-spacing: 0;
   }
 
@@ -70,6 +70,11 @@
   textarea,
   button {
     font-family: inherit;
+  }
+
+  select {
+    line-height: 1.65;
+    min-height: 2.35rem;
   }
 }
 
@@ -107,7 +112,7 @@ html[data-font-pairing="vazirmatn_modern"] body,
 html[data-font-pairing="vazirmatn_modern"] h1,
 html[data-font-pairing="vazirmatn_modern"] h2,
 html[data-font-pairing="vazirmatn_modern"] h3 {
-  font-family: var(--font-vazirmatn), "B Nazanin", Tahoma, sans-serif;
+  font-family: "Vazirmatn", "Segoe UI", Tahoma, "B Nazanin", sans-serif;
 }
 
 /* ================= UI STYLE 2: ARCHITECTURAL SAND (معماری گرم و سنگی) ================= */

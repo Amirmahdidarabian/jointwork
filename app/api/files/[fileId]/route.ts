@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
 import { readDatabase, readUploadedBuffer } from '@/lib/db';
 
+const SAFE_INLINE_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  txt: 'text/plain; charset=utf-8',
+};
+
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ fileId: string }> }
@@ -19,10 +28,20 @@ export async function GET(
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
 
-  const versionParam = new URL(req.url).searchParams.get('version');
-  const versionEntry = versionParam
-    ? file.versions.find((v) => v.version === Number(versionParam)) || file.versions[0]
-    : file.versions[0];
+  const url = new URL(req.url);
+  const versionParam = url.searchParams.get('version');
+  let versionEntry = file.versions[0];
+  if (versionParam !== null && versionParam.trim() !== '') {
+    const requestedVersion = Number(versionParam);
+    if (!Number.isInteger(requestedVersion) || requestedVersion < 1) {
+      return NextResponse.json({ error: 'شماره نسخه فایل معتبر نیست.' }, { status: 400 });
+    }
+    const matched = file.versions.find((v) => v.version === requestedVersion);
+    if (!matched) {
+      return NextResponse.json({ error: 'نسخه درخواستی فایل یافت نشد.' }, { status: 404 });
+    }
+    versionEntry = matched;
+  }
 
   if (!versionEntry) {
     return NextResponse.json({ error: 'نسخه فایل در دسترس نیست.' }, { status: 404 });
@@ -33,16 +52,25 @@ export async function GET(
     return NextResponse.json({ error: 'فایل فیزیکی در مخزن یافت نشد.' }, { status: 404 });
   }
 
-  const inline = new URL(req.url).searchParams.get('inline') === '1';
+  const ext = versionEntry.fileName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || '';
+  const safeInlineMime = SAFE_INLINE_BY_EXT[ext];
+  const wantsInline = url.searchParams.get('inline') === '1';
+  const serveInline = Boolean(wantsInline && safeInlineMime);
+  const contentType = serveInline ? safeInlineMime : 'application/octet-stream';
   const encodedName = encodeURIComponent(versionEntry.fileName);
+
+  const headers: Record<string, string> = {
+    'Content-Type': contentType,
+    'Content-Disposition': `${serveInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`,
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (serveInline) {
+    headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+  }
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
-    headers: {
-      'Content-Type': versionEntry.mimeType || 'application/octet-stream',
-      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`,
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
-    },
+    headers,
   });
 }

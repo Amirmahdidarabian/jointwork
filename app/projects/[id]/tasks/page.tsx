@@ -373,10 +373,10 @@ export default function ProjectTasksPage() {
                   data-testid="auto-execution-ai-btn"
                   disabled={busyPhase}
                   onClick={() => void handleOpenExecutionAiBuilder()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-xs sm:text-sm font-bold hover:bg-amber-100 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-[#0F2537] text-xs sm:text-sm font-semibold hover:border-amber-400 hover:bg-amber-50/70 disabled:opacity-50"
                 >
-                  <HardHat className="w-4 h-4 text-amber-700" />
-                  <span>ساخت خودکار بخش اجرا (AI + RAG)</span>
+                  <HardHat className="w-4 h-4 text-amber-600" />
+                  <span>ساخت بخش اجرا (AI + RAG)</span>
                 </button>
                 {missingStandardLifecycle && (
                   <button
@@ -384,10 +384,10 @@ export default function ProjectTasksPage() {
                     data-testid="ensure-standard-phases-btn"
                     disabled={busyPhase}
                     onClick={() => void handleEnsureStandardPhases()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#99DDD6] bg-[#E6F6F3] text-[#0B5D56] text-xs font-semibold hover:bg-[#d2f0ea] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50"
                   >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>تکمیل فازهای استاندارد (۰، ۱، ۲ و اجرا)</span>
+                    <Layers className="w-3.5 h-3.5 text-[#0E7C7B]" />
+                    <span>تکمیل فازهای استاندارد</span>
                   </button>
                 )}
                 <button
@@ -397,7 +397,7 @@ export default function ProjectTasksPage() {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-[#0F2537] text-xs sm:text-sm font-semibold hover:bg-slate-50"
                 >
                   <FolderPlus className="w-4 h-4 text-[#0E7C7B]" />
-                  <span>افزودن فاز جدید</span>
+                  <span>افزودن فاز</span>
                 </button>
               </>
             )}
@@ -790,25 +790,13 @@ export default function ProjectTasksPage() {
                 {phTasks.length === 0 ? (
                   <div className="px-5 py-6 text-center text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-center gap-3">
                     <span>هنوز فعالیتی در «{ph.title}» ثبت نشده است.</span>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {canManageStructure && (
-                        <button
-                          type="button"
-                          onClick={() => setAiSuggestPhase(ph)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F2537] text-white font-bold hover:bg-slate-800"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-[#5EEAD4]" />
-                          <span>پیشنهاد خودکار کارها با AI Suggest</span>
-                        </button>
-                      )}
-                      <Link
-                        href={`/projects/${projectId}/tasks/new?phaseId=${ph.id}`}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#99DDD6] bg-[#E6F6F3] text-[#0B5D56] font-semibold hover:bg-[#d2f0ea]"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>ثبت دستی اولین کار</span>
-                      </Link>
-                    </div>
+                    <Link
+                      href={`/projects/${projectId}/tasks/new?phaseId=${ph.id}`}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:border-[#0E7C7B] hover:text-[#0E7C7B]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>ثبت اولین کار در این فاز</span>
+                    </Link>
                   </div>
                 ) : (
                   <div className="overflow-x-auto">

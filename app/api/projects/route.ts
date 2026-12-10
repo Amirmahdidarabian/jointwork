@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
-import { mutateDatabase } from '@/lib/db';
-import { addWorkdays } from '@/lib/jalali';
+import { deleteUploadedBuffer, mutateDatabase } from '@/lib/db';
+import { addWorkdays, getTodayISODate, isValidISODate } from '@/lib/jalali';
 import { createDefaultRolePermissions, getAccessibleProjects } from '@/lib/rbac';
 import { STANDARD_LIFECYCLE_PHASES } from '@/lib/constructionRag';
 import type { Project, ProjectRole, ProjectStatus } from '@/lib/types';
@@ -35,8 +35,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'عنوان پروژه الزامی است.' }, { status: 400 });
   }
 
+  if (body.startDate !== undefined && !isValidISODate(body.startDate)) {
+    return NextResponse.json({ error: 'تاریخ شروع پروژه معتبر نیست.' }, { status: 400 });
+  }
   const duration = Math.max(10, Math.min(2000, Math.round(Number(body.targetDurationDays) || 120)));
-  const startDate = body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate) ? body.startDate : '2026-12-06';
+  const startDate = body.startDate && isValidISODate(body.startDate) ? body.startDate : getTodayISODate();
   const endDate = addWorkdays(startDate, duration);
 
   const created = await mutateDatabase((db) => {
@@ -183,11 +186,14 @@ export async function PATCH(req: NextRequest) {
     if (body.projectType?.trim()) project.projectType = body.projectType.trim();
     if (body.description !== undefined) project.description = body.description.trim();
     if (body.status) project.status = body.status;
-    if (body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)) {
+    if (body.startDate && isValidISODate(body.startDate)) {
       project.startDate = body.startDate;
     }
     if (body.targetDurationDays !== undefined) {
-      project.targetDurationDays = Math.max(10, Math.round(Number(body.targetDurationDays)));
+      const dur = Number(body.targetDurationDays);
+      if (Number.isFinite(dur) && dur >= 1 && dur <= 3650) {
+        project.targetDurationDays = Math.max(10, Math.round(dur));
+      }
     }
     project.endDate = addWorkdays(project.startDate, project.targetDurationDays);
     if (body.managerId && db.users.some((u) => u.id === body.managerId)) {
@@ -237,6 +243,22 @@ export async function DELETE(req: NextRequest) {
     if (idx === -1) return null;
     const [removed] = db.projects.splice(idx, 1);
 
+    // Collect candidate storage keys belonging to this project before filtering
+    const candidateKeys = new Set<string>();
+    for (const f of db.files) {
+      if (f.projectId === projectId) {
+        for (const v of f.versions) {
+          if (v.storageKey) candidateKeys.add(v.storageKey);
+        }
+      }
+    }
+    for (const m of db.meetings) {
+      if (m.projectId === projectId && m.audioFileId) candidateKeys.add(m.audioFileId);
+    }
+    for (const msg of db.chatMessages) {
+      if (msg.projectId === projectId && msg.audioFileId) candidateKeys.add(msg.audioFileId);
+    }
+
     db.teams = db.teams.filter((t) => t.projectId !== projectId);
     db.memberships = db.memberships.filter((m) => m.projectId !== projectId);
     db.rolePermissions = db.rolePermissions.filter((rp) => rp.projectId !== projectId);
@@ -265,12 +287,33 @@ export async function DELETE(req: NextRequest) {
     if (db.bimLibraries) delete db.bimLibraries[projectId];
     if (db.bimCoordinateSystems) delete db.bimCoordinateSystems[projectId];
 
-    return removed;
+    // Check remaining references before unlinking physical uploads
+    const stillReferenced = new Set<string>();
+    for (const f of db.files) {
+      for (const v of f.versions) {
+        if (v.storageKey) stillReferenced.add(v.storageKey);
+      }
+    }
+    for (const m of db.meetings) {
+      if (m.audioFileId) stillReferenced.add(m.audioFileId);
+    }
+    for (const msg of db.chatMessages) {
+      if (msg.audioFileId) stillReferenced.add(msg.audioFileId);
+    }
+    const keysToDelete = [...candidateKeys].filter((k) => !stillReferenced.has(k));
+
+    return { removed, keysToDelete };
   });
+
+  if (deleted) {
+    for (const key of deleted.keysToDelete) {
+      deleteUploadedBuffer(key);
+    }
+  }
 
   if (!deleted) {
     return NextResponse.json({ error: 'پروژه یافت نشد.' }, { status: 404 });
   }
-  return NextResponse.json({ ok: true, deletedId: deleted.id });
+  return NextResponse.json({ ok: true, deletedId: deleted.removed.id });
 }
 

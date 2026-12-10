@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { readDatabase } from '@/lib/db';
+import { mutateDatabase, readDatabase } from '@/lib/db';
 import {
   buildLogoutCookieHeader,
   buildSessionCookieHeader,
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const token = signSessionToken(existing.id);
+  const token = signSessionToken(existing.id, Date.now(), existing.sessionVersion ?? 1);
   const res = NextResponse.json({
     authenticated: true,
     user: sanitizeUser(existing),
@@ -37,6 +37,15 @@ export async function GET(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   if (!verifyMutationOrigin(req)) {
     return NextResponse.json({ error: 'درخواست نامعتبر از مبدأ غیرمجاز.' }, { status: 403 });
+  }
+  const existing = getAuthenticatedUser(req);
+  if (existing) {
+    await mutateDatabase((db) => {
+      const target = db.users.find((u) => u.id === existing.id);
+      if (target) {
+        target.sessionVersion = (target.sessionVersion ?? 1) + 1;
+      }
+    });
   }
   const res = NextResponse.json({ ok: true });
   res.headers.set('Set-Cookie', buildLogoutCookieHeader());

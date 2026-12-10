@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseState } from './types';
@@ -13,6 +14,13 @@ function ensureStorageDirs(): void {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+export function createUniqueStorageKey(prefix: string, ext = ''): string {
+  const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '_') || 'file';
+  const cleanExt = ext.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const uid = crypto.randomUUID();
+  return cleanExt ? `${cleanPrefix}_${uid}.${cleanExt}` : `${cleanPrefix}_${uid}`;
+}
+
 export function resolveSafeUploadPath(storageKey: string): string {
   ensureStorageDirs();
   const safeName = path.basename(storageKey).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -26,7 +34,9 @@ export function resolveSafeUploadPath(storageKey: string): string {
 export function saveUploadedBuffer(storageKey: string, buffer: Buffer): string {
   const safeName = path.basename(storageKey).replace(/[^a-zA-Z0-9._-]/g, '_');
   const resolved = resolveSafeUploadPath(safeName);
-  fs.writeFileSync(resolved, buffer);
+  const tmpPath = `${resolved}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, resolved);
   return safeName;
 }
 
@@ -35,6 +45,20 @@ export function readUploadedBuffer(storageKey: string): Buffer | null {
   const resolved = resolveSafeUploadPath(storageKey);
   if (!fs.existsSync(resolved)) return null;
   return fs.readFileSync(resolved);
+}
+
+export function deleteUploadedBuffer(storageKey: string | undefined | null): boolean {
+  if (!storageKey) return false;
+  try {
+    const resolved = resolveSafeUploadPath(storageKey);
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -70,29 +94,66 @@ function hydrateMissingCollections(raw: Partial<DatabaseState>): DatabaseState {
   };
 }
 
-export function readDatabase(): DatabaseState {
-  ensureStorageDirs();
-  if (!fs.existsSync(DB_PATH)) {
+/**
+ * Reads database safely from disk.
+ * Only creates a fresh empty database when the file genuinely does not exist (ENOENT).
+ * If an existing db.json is corrupt or temporarily unreadable, preserves it (saving a backup copy)
+ * and throws instead of silently wiping production data.
+ */
+export function readDatabaseFromFile(dbPath: string): DatabaseState {
+  if (!fs.existsSync(dbPath)) {
     const clean = createCleanProductionDatabase();
-    writeDatabaseAtomic(clean);
+    writeDatabaseAtomicToPath(clean, dbPath);
     return clean;
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(dbPath, 'utf8');
+  } catch (err) {
+    throw new Error(
+      `خطا در خواندن فایل پایگاه داده؛ عملیات متوقف شد تا اطلاعات فعلی حفظ شود: ${
+        err instanceof Error ? err.message : 'unknown'
+      }`
+    );
   }
   try {
-    const raw = fs.readFileSync(DB_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseState>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('ساختار JSON پایگاه داده نامعتبر است.');
+    }
     return hydrateMissingCollections(parsed);
-  } catch {
-    const clean = createCleanProductionDatabase();
-    writeDatabaseAtomic(clean);
-    return clean;
+  } catch (err) {
+    try {
+      const backupPath = `${dbPath}.corrupt-${Date.now()}.bak`;
+      if (!fs.existsSync(backupPath)) {
+        fs.copyFileSync(dbPath, backupPath);
+      }
+    } catch {
+      // Best-effort backup; never overwrite original db.json
+    }
+    throw new Error(
+      `فایل پایگاه داده آسیب دیده است و برای جلوگیری از حذف اطلاعات بازنویسی نشد: ${
+        err instanceof Error ? err.message : 'parse error'
+      }`
+    );
   }
+}
+
+export function readDatabase(): DatabaseState {
+  ensureStorageDirs();
+  return readDatabaseFromFile(DB_PATH);
+}
+
+function writeDatabaseAtomicToPath(state: DatabaseState, dbPath: string): void {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const tmpPath = `${dbPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+  fs.renameSync(tmpPath, dbPath);
 }
 
 function writeDatabaseAtomic(state: DatabaseState): void {
   ensureStorageDirs();
-  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_PATH);
+  writeDatabaseAtomicToPath(state, DB_PATH);
 }
 
 // Mutex queue to serialize concurrent writes atomically
