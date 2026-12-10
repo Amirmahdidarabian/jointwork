@@ -665,13 +665,29 @@ export async function POST(req: NextRequest) {
           );
         }
 
+        const hasTaxId =
+          typeof providerData.taxInvoiceId === 'string' &&
+          providerData.taxInvoiceId.trim().length > 0;
+        const providerAmount =
+          providerData.totalAmountRial !== undefined && providerData.totalAmountRial !== null
+            ? Number(providerData.totalAmountRial)
+            : NaN;
+        const hasValidAmount = Number.isFinite(providerAmount) && providerAmount > 0;
+
+        if (!hasTaxId || !hasValidAmount) {
+          return NextResponse.json(
+            {
+              error:
+                'پاسخ سرویس استعلام مالیاتی فاقد شماره مالیاتی یا مبلغ معتبر بود؛ وضعیت فاکتور بدون تغییر حفظ شد.',
+            },
+            { status: 502 }
+          );
+        }
+
         const taxIdMatches =
-          !providerData.taxInvoiceId ||
-          providerData.taxInvoiceId.trim().toUpperCase() ===
-            existingInv.taxInvoiceId.trim().toUpperCase();
-        const amountMatches =
-          providerData.totalAmountRial === undefined ||
-          Math.abs(Number(providerData.totalAmountRial) - existingInv.totalAmountRial) <= 1;
+          providerData.taxInvoiceId!.trim().toUpperCase() ===
+          existingInv.taxInvoiceId.trim().toUpperCase();
+        const amountMatches = Math.abs(providerAmount - existingInv.totalAmountRial) <= 1;
         const providerConfirmed =
           providerData.verified === true ||
           providerData.status === 'verified' ||
@@ -687,7 +703,7 @@ export async function POST(req: NextRequest) {
           verificationNote ||
           (derivedResult === 'verified'
             ? `استعلام خودکار مالیاتی تأیید شد${trackingSuffix}`
-            : `عدم انطباق در پاسخ سرویس استعلام مالیاتی${trackingSuffix}`);
+            : `عدم انطباق شماره مالیاتی یا مبلغ در پاسخ سرویس استعلام${trackingSuffix}`);
       } catch {
         return NextResponse.json(
           {

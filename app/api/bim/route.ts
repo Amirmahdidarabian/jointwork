@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
-import ExcelJS from 'exceljs';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
+import { readXlsxFirstSheetRows } from '@/lib/xlsxReader';
 import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
 import {
   calculateStageAwareCostEstimate,
@@ -84,33 +84,30 @@ async function parseCatalogFile(
     return { items, totalRows, warnings };
   }
 
-  // XLSX parsing via ExcelJS
-  const workbook = new ExcelJS.Workbook();
-  const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
-  await workbook.xlsx.load(arrayBuffer);
-  const sheet = workbook.worksheets[0];
-  if (!sheet) {
+  // Zero-dependency XLSX parsing with strict decompression size guard
+  const sheetRows = readXlsxFirstSheetRows(buffer);
+  if (sheetRows.length === 0) {
     return { items: [], totalRows: 0, warnings: ['کاربرگ معتبری در فایل اکسل یافت نشد.'] };
   }
 
   let totalRows = 0;
-  sheet.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return; // Header row
+  for (const row of sheetRows) {
+    if (row.rowNumber === 1) continue; // Header row
     totalRows += 1;
-    const code = String(row.getCell(1).text || '').trim();
-    const description = String(row.getCell(2).text || '').trim();
-    const unit = String(row.getCell(3).text || '').trim();
-    const rateRaw = String(row.getCell(4).text || '').replace(/[^0-9.-]/g, '');
-    const scopeRaw = String(row.getCell(5).text || 'installed_work');
-    const discipline = String(row.getCell(6).text || 'معماری').trim();
+    const code = String(row.cells[0] || '').trim();
+    const description = String(row.cells[1] || '').trim();
+    const unit = String(row.cells[2] || '').trim();
+    const rateRaw = String(row.cells[3] || '').replace(/[^0-9.-]/g, '');
+    const scopeRaw = String(row.cells[4] || 'installed_work');
+    const discipline = String(row.cells[5] || 'معماری').trim();
     const rateNum = Number(rateRaw);
 
     if (!code || !description || !unit || !Number.isFinite(rateNum) || rateNum <= 0) {
-      warnings.push(`ردیف ${rowNumber}: مقادیر کد، شرح، واحد یا نرخ (ریال) ناقص است.`);
-      return;
+      warnings.push(`ردیف ${row.rowNumber}: مقادیر کد، شرح، واحد یا نرخ (ریال) ناقص است.`);
+      continue;
     }
     items.push({
-      id: `sri_${Date.now()}_${rowNumber}`,
+      id: `sri_${Date.now()}_${row.rowNumber}`,
       code,
       description,
       unit,
@@ -118,7 +115,7 @@ async function parseCatalogFile(
       scope: normalizeScope(scopeRaw),
       discipline: discipline || 'معماری',
     });
-  });
+  }
 
   return { items, totalRows, warnings };
 }

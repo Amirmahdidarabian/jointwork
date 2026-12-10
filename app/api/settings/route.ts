@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
-import { hasProjectPermission } from '@/lib/rbac';
+import { isSystemAdminUser } from '@/lib/rbac';
 import {
   DEFAULT_APPEARANCE,
   getDefaultAiSettings,
@@ -13,16 +13,7 @@ import {
 import type { AiProviderSettings, DatabaseState, UserAppearancePreferences } from '@/lib/types';
 
 function canManageGlobalAiSettings(db: DatabaseState, userId: string): boolean {
-  if (db.users[0]?.id === userId) return true;
-  if (
-    db.memberships.some(
-      (m) => m.userId === userId && hasProjectPermission(db, userId, m.projectId, 'manage_roles')
-    )
-  ) {
-    return true;
-  }
-  const user = db.users.find((u) => u.id === userId);
-  return db.projects.length === 0 && !user?.createdByUserId;
+  return isSystemAdminUser(db, userId);
 }
 
 export async function GET(req: NextRequest) {
@@ -59,19 +50,57 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
 
-  const body = (await req.json().catch(() => ({}))) as {
+  const rawBody: unknown = await req.json().catch(() => null);
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'بدنه درخواست JSON معتبر نیست.' }, { status: 400 });
+  }
+  const body = rawBody as {
     appearance?: Partial<UserAppearancePreferences>;
     aiSettings?: Partial<AiProviderSettings>;
   };
 
-  if (body.aiSettings && !canManageGlobalAiSettings(auth.db, auth.user.id)) {
-    return NextResponse.json(
-      { error: 'تنها مدیر سامانه یا مدیر پروژه دارای مجوز مدیریت نقش‌ها می‌تواند تنظیمات سرویس هوش مصنوعی را تغییر دهد.' },
-      { status: 403 }
-    );
+  if (
+    body.appearance !== undefined &&
+    (typeof body.appearance !== 'object' || body.appearance === null || Array.isArray(body.appearance))
+  ) {
+    return NextResponse.json({ error: 'ساختار تنظیمات ظاهر نامعتبر است.' }, { status: 400 });
+  }
+
+  if (body.aiSettings !== undefined) {
+    if (typeof body.aiSettings !== 'object' || body.aiSettings === null || Array.isArray(body.aiSettings)) {
+      return NextResponse.json({ error: 'ساختار تنظیمات هوش مصنوعی نامعتبر است.' }, { status: 400 });
+    }
+    if (!canManageGlobalAiSettings(auth.db, auth.user.id)) {
+      return NextResponse.json(
+        { error: 'تنها مدیر کل سامانه می‌تواند تنظیمات سراسری هوش مصنوعی را تغییر دهد.' },
+        { status: 403 }
+      );
+    }
+    if (
+      body.aiSettings.provider !== undefined &&
+      body.aiSettings.provider !== 'gemini_cloud' &&
+      body.aiSettings.provider !== 'ollama_local'
+    ) {
+      return NextResponse.json({ error: 'ارائه‌دهنده هوش مصنوعی معتبر نیست.' }, { status: 400 });
+    }
+    if (
+      body.aiSettings.allowCloudFallback !== undefined &&
+      typeof body.aiSettings.allowCloudFallback !== 'boolean'
+    ) {
+      return NextResponse.json({ error: 'مقدار سیاست ارسال ابری باید بولی باشد.' }, { status: 400 });
+    }
+    if (
+      body.aiSettings.selectedModel !== undefined &&
+      typeof body.aiSettings.selectedModel !== 'string'
+    ) {
+      return NextResponse.json({ error: 'نام مدل انتخابی معتبر نیست.' }, { status: 400 });
+    }
   }
 
   if (body.aiSettings?.ollamaBaseUrl !== undefined) {
+    if (typeof body.aiSettings.ollamaBaseUrl !== 'string') {
+      return NextResponse.json({ error: 'نشانی سرویس Ollama باید متنی باشد.' }, { status: 400 });
+    }
     const check = validateLocalOllamaUrl(body.aiSettings.ollamaBaseUrl);
     if (!check.ok) {
       return NextResponse.json({ error: check.error }, { status: 400 });

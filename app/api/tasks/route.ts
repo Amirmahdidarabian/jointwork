@@ -429,12 +429,28 @@ export async function PATCH(req: NextRequest) {
   }
 
   const canAssign = hasProjectPermission(auth.db, auth.user.id, body.projectId, 'assign_tasks');
+  const canApproveCompletion = hasProjectPermission(
+    auth.db,
+    auth.user.id,
+    body.projectId,
+    'approve_changes'
+  );
   const canUpdateProgress = hasProjectPermission(
     auth.db,
     auth.user.id,
     body.projectId,
     'update_progress'
   );
+
+  if (body.status === 'completed' && !canApproveCompletion) {
+    return NextResponse.json(
+      {
+        error:
+          'تأیید و تکمیل نهایی کار تنها با مجوز «بررسی و تأیید» (مدیر پروژه یا بازبین مجاز) امکان‌پذیر است؛ می‌توانید کار را برای بررسی ارسال کنید.',
+      },
+      { status: 403 }
+    );
+  }
 
   const hasManagerOnlyFields =
     Boolean(body.reviseLock) ||
@@ -452,17 +468,16 @@ export async function PATCH(req: NextRequest) {
     body.scheduledStartTime !== undefined ||
     body.scheduledEndTime !== undefined ||
     body.estimatedHours !== undefined ||
-    body.dependencyIds !== undefined ||
-    body.status === 'completed';
+    body.dependencyIds !== undefined;
 
   if (hasManagerOnlyFields) {
     if (!canAssign) {
       return NextResponse.json(
-        { error: 'شما فقط مجوز ثبت پیشرفت کارهای خود را دارید و نمی‌توانید مشخصات مدیریتی یا تکمیل نهایی کار را تغییر دهید.' },
+        { error: 'شما فقط مجوز ثبت پیشرفت کارهای خود را دارید و نمی‌توانید مشخصات مدیریتی کار را تغییر دهید.' },
         { status: 403 }
       );
     }
-  } else if (!canAssign && !canUpdateProgress) {
+  } else if (!canAssign && !canUpdateProgress && !(body.status === 'completed' && canApproveCompletion)) {
     return NextResponse.json(
       { error: 'شما مجوز لازم برای ثبت پیشرفت کار در این پروژه را ندارید.' },
       { status: 403 }
@@ -521,8 +536,10 @@ export async function PATCH(req: NextRequest) {
     const task = db.tasks.find((t) => t.id === body.id && t.projectId === body.projectId);
     if (!task) return { error: 'کار مورد نظر یافت نشد.', status: 404 as const };
 
-    // Non-managers can ONLY update progress on tasks assigned to themselves
-    if (!canAssign && task.assigneeId !== auth.user.id) {
+    // Non-managers can ONLY update progress on tasks assigned to themselves,
+    // except reviewers with approve_changes who are explicitly approving task completion.
+    const isReviewerCompleting = canApproveCompletion && body.status === 'completed';
+    if (!canAssign && !isReviewerCompleting && task.assigneeId !== auth.user.id) {
       return {
         error: 'شما فقط می‌توانید پیشرفت کارهای محول‌شده به خودتان را ثبت یا به‌روزرسانی کنید.',
         status: 403 as const,

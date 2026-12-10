@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess, sanitizeUser } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
 import { computeOverallSkillScore } from '@/lib/recommendations';
-import { createDefaultRolePermissions, PROJECT_ROLE_LABELS } from '@/lib/rbac';
+import { createDefaultRolePermissions, isSystemAdminUser, PROJECT_ROLE_LABELS } from '@/lib/rbac';
 import type {
   DisciplineKey,
   PermissionKey,
@@ -281,35 +281,26 @@ export async function POST(req: NextRequest) {
   }
 
   if (body.action === 'update_rubric_criteria') {
+    if (!isSystemAdminUser(access.db, access.user.id)) {
+      return NextResponse.json(
+        { error: 'تنها مدیر کل سامانه می‌تواند معیارهای مشترک ارزیابی رشته‌ها را تغییر دهد.' },
+        { status: 403 }
+      );
+    }
     if (!body.discipline || !Array.isArray(body.criteria) || body.criteria.length === 0) {
       return NextResponse.json({ error: 'فهرست معیارهای ارزیابی معتبر نیست.' }, { status: 400 });
-    }
-    const roleAccess = requireProjectAccess(req, projectId, 'manage_roles', access.db);
-    if ('errorStatus' in roleAccess) {
-      return NextResponse.json({ error: roleAccess.errorMessage }, { status: roleAccess.errorStatus });
     }
     const updated = await mutateDatabase((db) => {
       const rubric = db.rubrics.find((r) => r.discipline === body.discipline);
       if (!rubric) return null;
       rubric.criteria = body.criteria!.map((c, idx) => ({
-        id: c.id?.trim() || `${body.discipline}_crit_${idx + 1}`,
-        label: c.label.trim() || `معیار ${idx + 1}`,
+        id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `${body.discipline}_crit_${idx + 1}`,
+        label: typeof c.label === 'string' && c.label.trim() ? c.label.trim() : `معیار ${idx + 1}`,
         weight: Math.max(0.5, Math.min(5, Number(c.weight) || 1)),
       }));
-      // Recompute overall scores ONLY for users in projects managed by this actor
-      const managedProjectIds = new Set(
-        db.memberships
-          .filter((m) => m.userId === access.user.id && m.projectRole === 'project_manager')
-          .map((m) => m.projectId)
-      );
-      managedProjectIds.add(projectId);
-      const scopedUserIds = new Set(
-        db.memberships
-          .filter((m) => managedProjectIds.has(m.projectId))
-          .map((m) => m.userId)
-      );
+      // Recompute overall scores consistently for ALL assessments of this shared discipline rubric
       for (const a of db.skillAssessments) {
-        if (a.discipline === body.discipline && scopedUserIds.has(a.userId)) {
+        if (a.discipline === body.discipline) {
           a.overallScore = computeOverallSkillScore(rubric, a.scores);
         }
       }

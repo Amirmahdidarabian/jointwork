@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import { getAccessibleProjects } from '@/lib/rbac';
 import type { ChatMessage } from '@/lib/types';
 
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -13,6 +14,22 @@ const ALLOWED_AUDIO_EXTS: Record<string, string> = {
   mp4: 'audio/mp4',
   aac: 'audio/aac',
 };
+
+export async function GET(req: NextRequest) {
+  const auth = requireAuth(req);
+  if ('errorStatus' in auth) {
+    return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
+  }
+  const accessibleIds = new Set(getAccessibleProjects(auth.db, auth.user.id).map((p) => p.id));
+  const chatChannels = auth.db.chatChannels.filter(
+    (c) => accessibleIds.has(c.projectId) && c.participantIds.includes(auth.user.id)
+  );
+  const channelIds = new Set(chatChannels.map((c) => c.id));
+  const chatMessages = auth.db.chatMessages.filter(
+    (m) => accessibleIds.has(m.projectId) && channelIds.has(m.channelId)
+  );
+  return NextResponse.json({ chatChannels, chatMessages });
+}
 
 export async function POST(req: NextRequest) {
   const contentType = req.headers.get('content-type') || '';

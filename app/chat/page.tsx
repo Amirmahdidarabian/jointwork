@@ -18,7 +18,7 @@ import { EmptyState, ErrorBanner, PageHeader } from '@/components/ui/JointworkPr
 import { formatJalaliDateTime, formatSecondsPersian } from '@/lib/jalali';
 
 export default function InternalChatPage() {
-  const { state, getUser, getProject, can, apiFetch, refresh, showToast } = useJointwork();
+  const { state, getUser, getProject, can, apiFetch, refresh, refreshChat, showToast } = useJointwork();
   const [selectedChannelId, setSelectedChannelId] = useState<string>('');
   const [messageText, setMessageText] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -38,15 +38,15 @@ export default function InternalChatPage() {
   const recordStartMsRef = useRef<number>(0);
   const audioUploadInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Polite visibility-aware polling so new messages from colleagues appear automatically
+  // Lightweight visibility-aware polling via GET /api/chat so new messages appear without full state rebuild
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refresh();
+        void refreshChat();
       }
     }, 12000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refreshChat]);
 
   // Clean up object URL & active recorder tracks on unmount
   useEffect(() => {

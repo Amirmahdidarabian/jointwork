@@ -29,47 +29,98 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
 
-  const body = (await req.json().catch(() => ({}))) as {
-    title?: string;
-    projectType?: string;
-    startDate?: string;
-    targetDurationDays?: number;
-    managerId?: string;
-    description?: string;
-    status?: ProjectStatus;
-    initialMembers?: Array<{ userId: string; projectRole?: ProjectRole }>;
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'بدنه درخواست JSON معتبر نیست.' }, { status: 400 });
+  }
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'ساختار بدنه درخواست نامعتبر است.' }, { status: 400 });
+  }
+
+  const body = rawBody as {
+    title?: unknown;
+    projectType?: unknown;
+    startDate?: unknown;
+    targetDurationDays?: unknown;
+    managerId?: unknown;
+    description?: unknown;
+    status?: unknown;
+    initialMembers?: unknown;
   };
 
-  if (!body.title || body.title.trim().length < 2) {
-    return NextResponse.json({ error: 'عنوان پروژه الزامی است.' }, { status: 400 });
+  if (typeof body.title !== 'string' || body.title.trim().length < 2) {
+    return NextResponse.json({ error: 'عنوان پروژه الزامی است و باید حداقل ۲ کاراکتر باشد.' }, { status: 400 });
   }
-
-  if (body.startDate !== undefined && !isValidISODate(body.startDate)) {
-    return NextResponse.json({ error: 'تاریخ شروع پروژه معتبر نیست.' }, { status: 400 });
+  if (body.projectType !== undefined && typeof body.projectType !== 'string') {
+    return NextResponse.json({ error: 'نوع پروژه باید متن معتبر باشد.' }, { status: 400 });
   }
-  const duration = Math.max(10, Math.min(2000, Math.round(Number(body.targetDurationDays) || 120)));
-  const startDate = body.startDate && isValidISODate(body.startDate) ? body.startDate : getTodayISODate();
+  if (body.description !== undefined && typeof body.description !== 'string') {
+    return NextResponse.json({ error: 'توضیحات پروژه باید متن معتبر باشد.' }, { status: 400 });
+  }
+  if (body.status !== undefined) {
+    if (typeof body.status !== 'string' || !VALID_PROJECT_STATUSES.includes(body.status as ProjectStatus)) {
+      return NextResponse.json({ error: 'وضعیت انتخاب‌شده برای پروژه معتبر نیست.' }, { status: 400 });
+    }
+  }
+  if (body.startDate !== undefined) {
+    if (typeof body.startDate !== 'string' || !isValidISODate(body.startDate)) {
+      return NextResponse.json({ error: 'تاریخ شروع پروژه معتبر نیست.' }, { status: 400 });
+    }
+  }
+  let duration = 120;
+  if (body.targetDurationDays !== undefined) {
+    const parsedDur = Number(body.targetDurationDays);
+    if (!Number.isFinite(parsedDur) || parsedDur < 10 || parsedDur > 2000) {
+      return NextResponse.json(
+        { error: 'مدت زمان هدف پروژه باید عددی بین ۱۰ تا ۲۰۰۰ روز کاری باشد.' },
+        { status: 400 }
+      );
+    }
+    duration = Math.round(parsedDur);
+  }
+  if (body.managerId !== undefined && typeof body.managerId !== 'string') {
+    return NextResponse.json({ error: 'شناسه مدیر پروژه نامعتبر است.' }, { status: 400 });
+  }
+  if (body.initialMembers !== undefined && !Array.isArray(body.initialMembers)) {
+    return NextResponse.json({ error: 'فهرست اعضای اولیه پروژه نامعتبر است.' }, { status: 400 });
+  }
+  const cleanTitle = body.title.trim();
+  const cleanProjectType = typeof body.projectType === 'string' ? body.projectType.trim() : '';
+  const cleanDescription = typeof body.description === 'string' ? body.description.trim() : '';
+  const cleanStatus: ProjectStatus =
+    typeof body.status === 'string' && VALID_PROJECT_STATUSES.includes(body.status as ProjectStatus)
+      ? (body.status as ProjectStatus)
+      : 'active';
+  const cleanManagerId = typeof body.managerId === 'string' ? body.managerId : undefined;
+  const cleanInitialMembers = Array.isArray(body.initialMembers)
+    ? (body.initialMembers as Array<{ userId: string; projectRole?: ProjectRole }>)
+    : undefined;
+  const startDate =
+    typeof body.startDate === 'string' && isValidISODate(body.startDate)
+      ? body.startDate
+      : getTodayISODate();
   const endDate = addWorkdays(startDate, duration);
 
   const created = await mutateDatabase((db) => {
     const now = new Date().toISOString();
     const id = `prj_${Date.now()}`;
     const managerId =
-      body.managerId && db.users.some((u) => u.id === body.managerId)
-        ? body.managerId
+      cleanManagerId && db.users.some((u) => u.id === cleanManagerId)
+        ? cleanManagerId
         : auth.user.id;
 
     const project: Project = {
       id,
-      title: body.title!.trim(),
-      projectType: body.projectType?.trim() || 'مسکونی',
-      status:
-        body.status && VALID_PROJECT_STATUSES.includes(body.status) ? body.status : 'active',
+      title: cleanTitle,
+      projectType: cleanProjectType || 'مسکونی',
+      status: cleanStatus,
       startDate,
       targetDurationDays: duration,
       endDate,
       managerId,
-      description: body.description?.trim() || '',
+      description: cleanDescription,
       scheduleVersion: 1,
       createdAt: now,
       updatedAt: now,
@@ -105,9 +156,9 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (Array.isArray(body.initialMembers)) {
+    if (Array.isArray(cleanInitialMembers)) {
       const projectTeams = db.teams.filter((t) => t.projectId === id);
-      body.initialMembers.forEach((m, idx) => {
+      cleanInitialMembers.forEach((m, idx) => {
         if (!m?.userId || assignedIds.has(m.userId)) return;
         const userObj = db.users.find((u) => u.id === m.userId);
         if (!userObj) return;
@@ -169,48 +220,92 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const body = (await req.json().catch(() => ({}))) as {
-    id?: string;
-    title?: string;
-    projectType?: string;
-    startDate?: string;
-    targetDurationDays?: number;
-    managerId?: string;
-    description?: string;
-    status?: ProjectStatus;
-  };
-  if (!body.id) {
-    return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'بدنه درخواست JSON معتبر نیست.' }, { status: 400 });
+  }
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'ساختار بدنه درخواست نامعتبر است.' }, { status: 400 });
   }
 
-  const access = requireProjectAccess(req, body.id, 'manage_roles');
+  const body = rawBody as {
+    id?: unknown;
+    title?: unknown;
+    projectType?: unknown;
+    startDate?: unknown;
+    targetDurationDays?: unknown;
+    managerId?: unknown;
+    description?: unknown;
+    status?: unknown;
+  };
+  if (typeof body.id !== 'string' || !body.id.trim()) {
+    return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
+  }
+  if (body.title !== undefined && (typeof body.title !== 'string' || body.title.trim().length < 2)) {
+    return NextResponse.json({ error: 'عنوان پروژه باید متن معتبر با حداقل ۲ کاراکتر باشد.' }, { status: 400 });
+  }
+  if (body.projectType !== undefined && (typeof body.projectType !== 'string' || !body.projectType.trim())) {
+    return NextResponse.json({ error: 'نوع پروژه معتبر نیست.' }, { status: 400 });
+  }
+  if (body.description !== undefined && typeof body.description !== 'string') {
+    return NextResponse.json({ error: 'توضیحات پروژه باید متن باشد.' }, { status: 400 });
+  }
+  if (body.status !== undefined) {
+    if (typeof body.status !== 'string' || !VALID_PROJECT_STATUSES.includes(body.status as ProjectStatus)) {
+      return NextResponse.json({ error: 'وضعیت انتخاب‌شده برای پروژه معتبر نیست.' }, { status: 400 });
+    }
+  }
+  if (body.startDate !== undefined) {
+    if (typeof body.startDate !== 'string' || !isValidISODate(body.startDate)) {
+      return NextResponse.json({ error: 'فرمت تاریخ شروع پروژه معتبر نیست.' }, { status: 400 });
+    }
+  }
+  let validatedDuration: number | undefined;
+  if (body.targetDurationDays !== undefined) {
+    const dur = Number(body.targetDurationDays);
+    if (!Number.isFinite(dur) || dur < 10 || dur > 3650) {
+      return NextResponse.json(
+        { error: 'مدت زمان هدف پروژه باید عددی بین ۱۰ تا ۳۶۵۰ روز کاری باشد.' },
+        { status: 400 }
+      );
+    }
+    validatedDuration = Math.round(dur);
+  }
+  if (body.managerId !== undefined && typeof body.managerId !== 'string') {
+    return NextResponse.json({ error: 'شناسه مدیر پروژه معتبر نیست.' }, { status: 400 });
+  }
+
+  const projectId = body.id;
+  const access = requireProjectAccess(req, projectId, 'manage_roles');
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
 
-  const updated = await mutateDatabase((db) => {
-    const project = db.projects.find((p) => p.id === body.id);
-    if (!project) return null;
-    const prevTitle = project.title;
-    if (body.title?.trim()) project.title = body.title.trim();
-    if (body.projectType?.trim()) project.projectType = body.projectType.trim();
-    if (body.description !== undefined) project.description = body.description.trim();
-    if (body.status && VALID_PROJECT_STATUSES.includes(body.status)) {
-      project.status = body.status;
-    }
-    if (body.startDate && isValidISODate(body.startDate)) {
-      project.startDate = body.startDate;
-    }
-    if (body.targetDurationDays !== undefined) {
-      const dur = Number(body.targetDurationDays);
-      if (Number.isFinite(dur) && dur >= 1 && dur <= 3650) {
-        project.targetDurationDays = Math.max(10, Math.round(dur));
+  const outcome = await mutateDatabase((db) => {
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) return { error: 'پروژه یافت نشد.', status: 404 as const };
+    if (typeof body.managerId === 'string') {
+      if (!db.users.some((u) => u.id === body.managerId)) {
+        return { error: 'مدیر پروژه انتخاب‌شده یافت نشد.', status: 400 as const };
       }
-    }
-    project.endDate = addWorkdays(project.startDate, project.targetDurationDays);
-    if (body.managerId && db.users.some((u) => u.id === body.managerId)) {
       project.managerId = body.managerId;
     }
+    const prevTitle = project.title;
+    if (typeof body.title === 'string') project.title = body.title.trim();
+    if (typeof body.projectType === 'string') project.projectType = body.projectType.trim();
+    if (typeof body.description === 'string') project.description = body.description.trim();
+    if (typeof body.status === 'string') {
+      project.status = body.status as ProjectStatus;
+    }
+    if (typeof body.startDate === 'string') {
+      project.startDate = body.startDate;
+    }
+    if (validatedDuration !== undefined) {
+      project.targetDurationDays = validatedDuration;
+    }
+    project.endDate = addWorkdays(project.startDate, project.targetDurationDays);
     project.updatedAt = new Date().toISOString();
 
     db.auditEvents.unshift({
@@ -225,13 +320,13 @@ export async function PATCH(req: NextRequest) {
       afterValue: project.title,
       createdAt: project.updatedAt,
     });
-    return project;
+    return { project };
   });
 
-  if (!updated) {
-    return NextResponse.json({ error: 'پروژه یافت نشد.' }, { status: 404 });
+  if ('error' in outcome) {
+    return NextResponse.json({ error: outcome.error }, { status: outcome.status });
   }
-  return NextResponse.json({ project: updated });
+  return NextResponse.json({ project: outcome.project });
 }
 
 export async function DELETE(req: NextRequest) {

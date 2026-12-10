@@ -120,6 +120,8 @@ interface JointworkContextValue {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  refreshChat: () => Promise<void>;
+  refreshNotifications: () => Promise<void>;
   login: (payload: LoginPayload) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<void>;
   logout: () => Promise<void>;
@@ -219,6 +221,62 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
   }, [fetchWorkspaceState]);
+
+  const refreshChat = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const res = await apiFetch('/api/chat');
+      if (res.status === 401) {
+        tokenRef.current = null;
+        setAuthStatus('unauthenticated');
+        setState(null);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        chatChannels?: ChatChannel[];
+        chatMessages?: ChatMessage[];
+      };
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              chatChannels: Array.isArray(data.chatChannels) ? data.chatChannels : prev.chatChannels,
+              chatMessages: Array.isArray(data.chatMessages) ? data.chatMessages : prev.chatMessages,
+            }
+          : prev
+      );
+    } catch {
+      // Transient polling errors are ignored silently
+    }
+  }, [apiFetch]);
+
+  const refreshNotifications = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const res = await apiFetch('/api/notifications');
+      if (res.status === 401) {
+        tokenRef.current = null;
+        setAuthStatus('unauthenticated');
+        setState(null);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as { notifications?: NotificationItem[] };
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              notifications: Array.isArray(data.notifications)
+                ? data.notifications
+                : prev.notifications,
+            }
+          : prev
+      );
+    } catch {
+      // Transient polling errors are ignored silently
+    }
+  }, [apiFetch]);
 
   useEffect(() => {
     let active = true;
@@ -447,6 +505,8 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       loading,
       error,
       refresh: loadState,
+      refreshChat,
+      refreshNotifications,
       login,
       register,
       logout,
@@ -465,6 +525,8 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       loading,
       error,
       loadState,
+      refreshChat,
+      refreshNotifications,
       login,
       register,
       logout,

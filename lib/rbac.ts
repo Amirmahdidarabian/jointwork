@@ -129,6 +129,14 @@ export function hasProjectPermission(
   return Boolean(matrix.roles[role]?.[permission]);
 }
 
+export function isSystemAdminUser(db: DatabaseState, userId: string): boolean {
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) return false;
+  if (user.isSystemAdmin === true) return true;
+  const hasExplicitAdmin = db.users.some((u) => u.isSystemAdmin === true);
+  return !hasExplicitAdmin && db.users[0]?.id === userId;
+}
+
 export function getAccessibleProjects(db: DatabaseState, userId: string): Project[] {
   const allowedIds = new Set(
     db.memberships

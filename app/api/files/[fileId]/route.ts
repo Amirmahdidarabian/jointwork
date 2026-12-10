@@ -1,6 +1,7 @@
+import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
-import { readDatabase, readUploadedBuffer } from '@/lib/db';
+import { openUploadedFileStream, readDatabase } from '@/lib/db';
 
 const SAFE_INLINE_BY_EXT: Record<string, string> = {
   pdf: 'application/pdf',
@@ -47,8 +48,8 @@ export async function GET(
     return NextResponse.json({ error: 'نسخه فایل در دسترس نیست.' }, { status: 404 });
   }
 
-  const buffer = readUploadedBuffer(versionEntry.storageKey);
-  if (!buffer) {
+  const opened = openUploadedFileStream(versionEntry.storageKey);
+  if (!opened) {
     return NextResponse.json({ error: 'فایل فیزیکی در مخزن یافت نشد.' }, { status: 404 });
   }
 
@@ -61,6 +62,7 @@ export async function GET(
 
   const headers: Record<string, string> = {
     'Content-Type': contentType,
+    'Content-Length': String(opened.size),
     'Content-Disposition': `${serveInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`,
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -69,7 +71,8 @@ export async function GET(
     headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
   }
 
-  return new NextResponse(new Uint8Array(buffer), {
+  const webStream = Readable.toWeb(opened.stream) as ReadableStream<Uint8Array>;
+  return new NextResponse(webStream, {
     status: 200,
     headers,
   });

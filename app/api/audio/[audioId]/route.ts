@@ -1,6 +1,7 @@
+import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
-import { readDatabase, readUploadedBuffer } from '@/lib/db';
+import { openUploadedFileStream, readDatabase } from '@/lib/db';
 import { hasProjectPermission } from '@/lib/rbac';
 
 const ALLOWED_AUDIO_MIMES = new Set([
@@ -64,16 +65,57 @@ export async function GET(
     );
   }
 
-  const buffer = readUploadedBuffer(audioId);
-  if (!buffer) {
+  const mime = resolveAudioMime(chatMsg?.audioMimeType || meeting?.audioMimeType, audioId);
+  const rangeHeader = req.headers.get('range');
+
+  // Probe file size first via full stream metadata or open directly
+  const fullProbe = openUploadedFileStream(audioId);
+  if (!fullProbe) {
     return NextResponse.json({ error: 'محتوای صوتی در دسترس نیست.' }, { status: 404 });
   }
+  const totalSize = fullProbe.size;
 
-  const mime = resolveAudioMime(chatMsg?.audioMimeType || meeting?.audioMimeType, audioId);
-  return new NextResponse(new Uint8Array(buffer), {
+  if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    fullProbe.stream.destroy();
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match) {
+      return new NextResponse(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${totalSize}` },
+      });
+    }
+    const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+    const end = match[2] ? Math.min(totalSize - 1, Number.parseInt(match[2], 10)) : totalSize - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalSize) {
+      return new NextResponse(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${totalSize}` },
+      });
+    }
+    const ranged = openUploadedFileStream(audioId, { start, end });
+    if (!ranged) {
+      return NextResponse.json({ error: 'محتوای صوتی در دسترس نیست.' }, { status: 404 });
+    }
+    const chunkLen = end - start + 1;
+    return new NextResponse(Readable.toWeb(ranged.stream) as ReadableStream<Uint8Array>, {
+      status: 206,
+      headers: {
+        'Content-Type': mime,
+        'Content-Length': String(chunkLen),
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
+  return new NextResponse(Readable.toWeb(fullProbe.stream) as ReadableStream<Uint8Array>, {
     status: 200,
     headers: {
       'Content-Type': mime,
+      'Content-Length': String(totalSize),
+      'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
     },

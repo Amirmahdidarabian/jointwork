@@ -1,27 +1,66 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { NextRequest } from 'next/server';
-import { readDatabase } from './db';
+import { DATA_DIR, readDatabase } from './db';
 import type { DatabaseState, PermissionKey, User } from './types';
 import { hasProjectPermission } from './rbac';
 
 const globalForAuth = globalThis as unknown as {
   __jointworkSessionSecret?: string;
-  __jointworkAuthRateMap?: Map<string, { count: number; resetAt: number }>;
 };
 
 const SESSION_MAX_AGE_SEC = 604800; // 7 days
 const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_SEC * 1000;
 const RATE_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 const RATE_MAX_ATTEMPTS = 25;
+const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session-secret');
+const RATE_LIMIT_FILE = path.join(DATA_DIR, 'rate-limits.json');
 
 function getSessionSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
     return process.env.SESSION_SECRET.trim();
   }
-  if (!globalForAuth.__jointworkSessionSecret) {
-    globalForAuth.__jointworkSessionSecret = crypto.randomBytes(32).toString('hex');
+  if (globalForAuth.__jointworkSessionSecret) {
+    return globalForAuth.__jointworkSessionSecret;
   }
-  return globalForAuth.__jointworkSessionSecret;
+
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) {
+        globalForAuth.__jointworkSessionSecret = existing;
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    try {
+      // Atomic exclusive create so multiple processes converge on the exact same secret
+      const fd = fs.openSync(SESSION_SECRET_FILE, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, generated);
+      } finally {
+        fs.closeSync(fd);
+      }
+      globalForAuth.__jointworkSessionSecret = generated;
+      return generated;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        const winner = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+        if (winner.length >= 32) {
+          globalForAuth.__jointworkSessionSecret = winner;
+          return winner;
+        }
+      }
+      throw err;
+    }
+  } catch {
+    // Fallback if data directory is temporarily read-only
+    const fallback = crypto.randomBytes(32).toString('hex');
+    globalForAuth.__jointworkSessionSecret = fallback;
+    return fallback;
+  }
 }
 
 export const SESSION_COOKIE_NAME = 'jw_session';
@@ -116,21 +155,49 @@ export function verifyPassword(
   }
 }
 
-export function checkAuthRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
-  if (!globalForAuth.__jointworkAuthRateMap) {
-    globalForAuth.__jointworkAuthRateMap = new Map();
+type RateBucket = { count: number; resetAt: number };
+
+function readRateLimitStore(storePath: string): Record<string, RateBucket> {
+  try {
+    if (!fs.existsSync(storePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, RateBucket>;
+  } catch {
+    return {};
   }
-  const map = globalForAuth.__jointworkAuthRateMap;
-  const now = Date.now();
-  // Prune expired buckets opportunistically
-  if (map.size > 500) {
-    for (const [k, v] of map.entries()) {
-      if (v.resetAt <= now) map.delete(k);
+}
+
+function writeRateLimitStoreAtomic(storePath: string, data: Record<string, RateBucket>): void {
+  try {
+    fs.mkdirSync(path.dirname(storePath), { recursive: true });
+    const tmpPath = `${storePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, storePath);
+  } catch {
+    // Non-fatal if filesystem is read-only
+  }
+}
+
+export function checkAuthRateLimit(
+  key: string,
+  options?: { storePath?: string; nowMs?: number }
+): { allowed: boolean; retryAfterSec: number } {
+  const storePath = options?.storePath ?? RATE_LIMIT_FILE;
+  const now = options?.nowMs ?? Date.now();
+  const store = readRateLimitStore(storePath);
+
+  // Prune expired buckets to keep the file compact
+  for (const [k, v] of Object.entries(store)) {
+    if (!v || typeof v.resetAt !== 'number' || v.resetAt <= now) {
+      delete store[k];
     }
   }
-  const entry = map.get(key);
+
+  const entry = store[key];
   if (!entry || entry.resetAt <= now) {
-    map.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    store[key] = { count: 1, resetAt: now + RATE_WINDOW_MS };
+    writeRateLimitStoreAtomic(storePath, store);
     return { allowed: true, retryAfterSec: 0 };
   }
   if (entry.count >= RATE_MAX_ATTEMPTS) {
@@ -140,6 +207,7 @@ export function checkAuthRateLimit(key: string): { allowed: boolean; retryAfterS
     };
   }
   entry.count += 1;
+  writeRateLimitStoreAtomic(storePath, store);
   return { allowed: true, retryAfterSec: 0 };
 }
 

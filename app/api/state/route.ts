@@ -35,6 +35,8 @@ export async function GET(req: NextRequest) {
   const activityLogProjectIds = new Set<string>();
   const meetingProjectIds = new Set<string>();
   const manageMembersProjectIds = new Set<string>();
+  const procurementProjectIds = new Set<string>();
+  const auditProjectIds = new Set<string>();
 
   for (const p of accessibleProjects) {
     const role = getUserProjectRole(db, user.id, p.id);
@@ -44,12 +46,25 @@ export async function GET(req: NextRequest) {
     scheduleConflictsByProject[p.id] = evaluateLockedDateConflicts(pTasks);
     if (hasProjectPermission(db, user.id, p.id, 'view_activity_logs')) {
       activityLogProjectIds.add(p.id);
+      auditProjectIds.add(p.id);
+    }
+    if (
+      hasProjectPermission(db, user.id, p.id, 'approve_changes') ||
+      hasProjectPermission(db, user.id, p.id, 'manage_roles')
+    ) {
+      auditProjectIds.add(p.id);
     }
     if (hasProjectPermission(db, user.id, p.id, 'access_meetings')) {
       meetingProjectIds.add(p.id);
     }
     if (hasProjectPermission(db, user.id, p.id, 'manage_members')) {
       manageMembersProjectIds.add(p.id);
+    }
+    if (
+      hasProjectPermission(db, user.id, p.id, 'manage_procurement') ||
+      hasProjectPermission(db, user.id, p.id, 'verify_invoices')
+    ) {
+      procurementProjectIds.add(p.id);
     }
   }
 
@@ -75,7 +90,9 @@ export async function GET(req: NextRequest) {
 
   const employeePerformanceByUser: Record<string, ReturnType<typeof computeEmployeePerformance>> = {};
   for (const u of users) {
-    employeePerformanceByUser[u.id] = computeEmployeePerformance(db, u.id, projectIds);
+    if (u.id === user.id || managedUserIds.has(u.id)) {
+      employeePerformanceByUser[u.id] = computeEmployeePerformance(db, u.id, projectIds);
+    }
   }
 
   const canViewAnyActivity = activityLogProjectIds.size > 0;
@@ -115,9 +132,14 @@ export async function GET(req: NextRequest) {
     memberships,
     rolePermissions: db.rolePermissions.filter((rp) => projectIds.has(rp.projectId)),
     rubrics: db.rubrics,
-    skillAssessments: db.skillAssessments.filter((s) => memberUserIds.has(s.userId)),
+    skillAssessments: db.skillAssessments.filter(
+      (s) => s.userId === user.id || managedUserIds.has(s.userId)
+    ),
     scoreRevisions: db.scoreRevisions.filter(
-      (sr) => projectIds.has(sr.projectId) && memberUserIds.has(sr.userId)
+      (sr) =>
+        projectIds.has(sr.projectId) &&
+        (sr.userId === user.id ||
+          (manageMembersProjectIds.has(sr.projectId) && managedUserIds.has(sr.userId)))
     ),
     phases: db.phases.filter((ph) => projectIds.has(ph.projectId)),
     tasks: db.tasks.filter((t) => projectIds.has(t.projectId)),
@@ -137,12 +159,14 @@ export async function GET(req: NextRequest) {
     notifications: db.notifications.filter(
       (n) => n.userId === user.id && projectIds.has(n.projectId)
     ),
-    auditEvents: db.auditEvents.filter((a) => projectIds.has(a.projectId)),
-    // New modules scoped strictly to viewer's accessible projects
-    purchases: db.purchases.filter((p) => projectIds.has(p.projectId)),
-    purchaseInvoices: db.purchaseInvoices.filter((inv) => projectIds.has(inv.projectId)),
-    materialUsages: db.materialUsages.filter((u) => projectIds.has(u.projectId)),
-    procurementDiscrepancies: db.procurementDiscrepancies.filter((d) => projectIds.has(d.projectId)),
+    auditEvents: db.auditEvents.filter((a) => auditProjectIds.has(a.projectId)),
+    // Sensitive financial & procurement records gated by explicit procurement/finance permissions
+    purchases: db.purchases.filter((p) => procurementProjectIds.has(p.projectId)),
+    purchaseInvoices: db.purchaseInvoices.filter((inv) => procurementProjectIds.has(inv.projectId)),
+    materialUsages: db.materialUsages.filter((u) => procurementProjectIds.has(u.projectId)),
+    procurementDiscrepancies: db.procurementDiscrepancies.filter((d) =>
+      procurementProjectIds.has(d.projectId)
+    ),
     bimVersions: db.bimVersions.filter((b) => projectIds.has(b.projectId)),
     bimLibraries: Object.fromEntries(
       Object.entries(db.bimLibraries || {}).filter(([pid]) => projectIds.has(pid))

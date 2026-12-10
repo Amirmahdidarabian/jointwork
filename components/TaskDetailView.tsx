@@ -131,9 +131,10 @@ export function TaskDetailView({
   if (!state || !project) return null;
 
   const canAssign = can(projectId, 'assign_tasks');
+  const canApproveCompletion = can(projectId, 'approve_changes');
   const canUpdateProgress = can(projectId, 'update_progress');
   const isAssignedToMe = Boolean(existingTask && existingTask.assigneeId === state.currentUser.id);
-  const canEditProgress = canAssign || (canUpdateProgress && isAssignedToMe);
+  const canEditProgress = canAssign || canApproveCompletion || (canUpdateProgress && isAssignedToMe);
   const isLocked = existingTask?.lockType && existingTask.lockType !== 'none';
 
   const taskConflicts = (state.scheduleConflictsByProject[projectId] ?? []).filter(
@@ -762,7 +763,9 @@ export function TaskDetailView({
                       <option value="not_started">شروع‌نشده</option>
                       <option value="in_progress">در حال انجام</option>
                       <option value="pending_review">در انتظار بررسی</option>
-                      {canAssign && <option value="completed">تکمیل‌شده</option>}
+                      {(canApproveCompletion || status === 'completed') && (
+                        <option value="completed">تکمیل‌شده</option>
+                      )}
                       <option value="overdue">دارای تأخیر</option>
                     </select>
                   </div>

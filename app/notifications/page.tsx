@@ -8,7 +8,7 @@ import { EmptyState, ErrorBanner, PageHeader } from '@/components/ui/JointworkPr
 import { formatJalaliDateTime, toPersianDigits } from '@/lib/jalali';
 
 export default function NotificationsPage() {
-  const { state, getProject, apiFetch, refresh, showToast } = useJointwork();
+  const { state, getProject, apiFetch, refreshNotifications, showToast } = useJointwork();
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -16,11 +16,11 @@ export default function NotificationsPage() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refresh();
+        void refreshNotifications();
       }
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refreshNotifications]);
 
   const items = useMemo(() => {
     if (!state) return [];
@@ -47,7 +47,7 @@ export default function NotificationsPage() {
         showToast(msg, 'error');
         return;
       }
-      await refresh();
+      await refreshNotifications();
       if (markAll) showToast('همه اعلان‌ها به‌عنوان خوانده‌شده علامت‌گذاری شدند.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'خطای ارتباط با سرور در به‌روزرسانی اعلان';

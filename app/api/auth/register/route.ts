@@ -89,6 +89,7 @@ export async function POST(req: NextRequest) {
         .join('') || username.slice(0, 2).toUpperCase();
     const avatarColor = AVATAR_PALETTE[db.users.length % AVATAR_PALETTE.length];
 
+    const isFirstUser = db.users.length === 0;
     const newUser: User = {
       id,
       username,
@@ -101,6 +102,7 @@ export async function POST(req: NextRequest) {
       avatarInitials: initials,
       avatarColor,
       weeklyCapacityHours: 40,
+      isSystemAdmin: isFirstUser,
       isFinanceReviewer: false,
       sessionVersion: 1,
       createdAt: now,

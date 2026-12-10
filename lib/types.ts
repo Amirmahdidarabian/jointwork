@@ -62,6 +62,7 @@ export interface User {
   avatarInitials: string;
   avatarColor: string;
   weeklyCapacityHours: number;
+  isSystemAdmin?: boolean;
   isFinanceReviewer?: boolean;
   sessionVersion?: number;
   createdByUserId?: string;
@@ -1044,4 +1045,7 @@ export interface DatabaseState {
   // Account appearance & local Ollama AI config
   aiSettings?: AiProviderSettings;
   userPreferences?: Record<string, UserAppearancePreferences>;
+  // Internal persistence metadata (never returned to clients)
+  schemaVersion?: number;
+  internalSessionSecret?: string;
 }

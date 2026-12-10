@@ -63,6 +63,7 @@ import {
   calculateStageAwareCostEstimate,
   compareBimVersions,
 } from '@/lib/bim';
+import { areUnitsEquivalent } from '@/lib/units';
 import {
   DEFAULT_CONSTRUCTION_COMPOSITES,
   createSlabFromCorners,
@@ -2395,18 +2396,21 @@ export default function ProjectBimPage() {
                   <div className="space-y-1.5 pt-2 border-t border-slate-100">
                     {mappings.map((mp) => {
                       const rate = activeCatalog.items.find((i) => i.id === mp.rateItemId);
+                      const hasConflict = rate
+                        ? !areUnitsEquivalent(mp.modelUnit, rate.unit)
+                        : mp.unitConflict;
                       return (
                         <div
                           key={mp.id}
                           className={`text-[11px] rounded-lg px-2.5 py-2 border ${
-                            mp.unitConflict
+                            hasConflict
                               ? 'bg-rose-50 border-rose-200 text-rose-800'
                               : 'bg-slate-50 border-slate-200 text-slate-700'
                           }`}
                         >
                           <div className="font-semibold">{mp.elementName} ← {rate?.code || '—'}</div>
                           <div className="text-[10px]">
-                            واحد مدل: {mp.modelUnit} · {mp.unitConflict ? 'تعارض واحد!' : 'تأییدشده'}
+                            واحد مدل: {mp.modelUnit} · {hasConflict ? 'تعارض واحد!' : 'تأییدشده'}
                           </div>
                         </div>
                       );

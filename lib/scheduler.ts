@@ -269,8 +269,8 @@ export function recalculateProjectSchedule(tasks: Task[]): {
   return { tasks: cloned, conflicts };
 }
 
-export function getProjectScheduleEnd(tasks: Task[]): string {
-  if (tasks.length === 0) return '2026-12-01';
+export function getProjectScheduleEnd(tasks: Task[], fallbackDate?: string): string {
+  if (tasks.length === 0) return fallbackDate || getTodayISODate();
   return tasks.reduce((max, t) => (t.endDate > max ? t.endDate : max), tasks[0].endDate);
 }
 
