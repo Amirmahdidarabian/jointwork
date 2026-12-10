@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
-import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import {
+  createUniqueStorageKey,
+  deleteUploadedBuffer,
+  mutateDatabase,
+  promoteTempUploadToStorage,
+} from '@/lib/db';
+import { MultipartUploadError, parseMultipartStream } from '@/lib/multipartStream';
 import {
   canFinalizePurchase,
   computeInvoiceDataHash,
@@ -12,8 +18,6 @@ import type {
   InvoiceAllocation,
   InvoiceStatus,
   MaterialUsageRecord,
-  PurchaseInvoice,
-  PurchaseRecord,
 } from '@/lib/types';
 
 const MAX_INVOICE_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
@@ -44,205 +48,222 @@ export async function POST(req: NextRequest) {
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
-    const contentLength = Number(req.headers.get('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_INVOICE_FILE_BYTES + 2 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'حجم فایل فاکتور نباید بیشتر از ۲۰ مگابایت باشد.' },
-        { status: 413 }
-      );
-    }
 
-    const formData = await req.formData();
-    const action = String(formData.get('action') || 'upload_invoice_file');
-    const projectId = String(formData.get('projectId') || '');
-    const purchaseId = String(formData.get('purchaseId') || '');
-    const invoiceId = String(formData.get('invoiceId') || '');
-    const file = formData.get('file');
-
-    if (!projectId || !file || typeof file === 'string') {
-      return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
-    }
-
-    const requiredPerm = action === 'verify_invoice_manual' ? 'verify_invoices' : 'manage_procurement';
-    const access = requireProjectAccess(req, projectId, requiredPerm, auth.db);
-    if ('errorStatus' in access) {
-      return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
-    }
-
-    const lowerName = file.name.toLowerCase();
-    const allowedExt =
-      lowerName.endsWith('.pdf') ||
-      lowerName.endsWith('.jpg') ||
-      lowerName.endsWith('.jpeg') ||
-      lowerName.endsWith('.png');
-    if (!allowedExt) {
-      return NextResponse.json(
-        { error: 'فقط فایل‌های PDF، JPG و PNG برای فاکتور یا مستند استعلام مجاز هستند.' },
-        { status: 400 }
-      );
-    }
-
-    const buf = Buffer.from(await file.arrayBuffer());
-    if (buf.length > MAX_INVOICE_FILE_BYTES) {
-      return NextResponse.json({ error: 'حجم فایل نباید بیشتر از ۲۰ مگابایت باشد.' }, { status: 413 });
-    }
-
-    const ext = lowerName.split('.').pop() || 'pdf';
-    const storageKey = saveUploadedBuffer(createUniqueStorageKey('inv', ext), buf);
-    const mimeType =
-      ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
-
-    const outcome = await mutateDatabase((db) => {
-      const now = new Date().toISOString();
-      const procFolder =
-        db.folders.find((f) => f.projectId === projectId && f.name.includes('فاکتور')) ||
-        db.folders.find((f) => f.projectId === projectId);
-
-      const newFileId = `fil_${Date.now()}_inv`;
-      db.files.unshift({
-        id: newFileId,
-        projectId,
-        folderId: procFolder?.id || '',
-        name: file.name,
-        fileType: ext === 'pdf' ? 'PDF' : 'IMAGE',
-        currentVersion: 1,
-        updatedAt: now,
-        versions: [
-          {
-            version: 1,
-            fileName: file.name,
-            sizeBytes: buf.length,
-            mimeType,
-            storageKey,
-            uploadedBy: access.user.id,
-            uploadedAt: now,
-            note: action === 'verify_invoice_manual' ? 'مستند استعلام فاکتور' : 'فایل فاکتور خرید',
-          },
-        ],
+    let parsed: Awaited<ReturnType<typeof parseMultipartStream>>;
+    try {
+      parsed = await parseMultipartStream(req, {
+        maxFileBytes: MAX_INVOICE_FILE_BYTES,
+        limitExceededMessage: 'حجم فایل فاکتور نباید بیشتر از ۲۰ مگابایت باشد.',
       });
+    } catch (err) {
+      if (err instanceof MultipartUploadError) {
+        return NextResponse.json({ error: err.message }, { status: err.httpStatus });
+      }
+      return NextResponse.json({ error: 'خطا در دریافت فایل بارگذاری‌شده.' }, { status: 400 });
+    }
 
-      // Case A: Upload evidence + verify invoice manually
-      if (action === 'verify_invoice_manual') {
-        const resultVal = String(formData.get('result') || 'verified') as 'verified' | 'discrepancy';
-        const note = String(formData.get('note') || '').trim();
-        const invoice = db.purchaseInvoices.find(
-          (i) => i.id === invoiceId && i.projectId === projectId
+    let promotedKey: string | null = null;
+    try {
+      const action = (parsed.fields.action || 'upload_invoice_file').trim();
+      const projectId = (parsed.fields.projectId || '').trim();
+      const purchaseId = (parsed.fields.purchaseId || '').trim();
+      const invoiceId = (parsed.fields.invoiceId || '').trim();
+      const file = parsed.getFile('file') || parsed.getFile();
+
+      if (!projectId || !file) {
+        return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
+      }
+
+      const requiredPerm = action === 'verify_invoice_manual' ? 'verify_invoices' : 'manage_procurement';
+      const access = requireProjectAccess(req, projectId, requiredPerm, auth.db);
+      if ('errorStatus' in access) {
+        return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
+
+      const lowerName = file.fileName.toLowerCase();
+      const allowedExt =
+        lowerName.endsWith('.pdf') ||
+        lowerName.endsWith('.jpg') ||
+        lowerName.endsWith('.jpeg') ||
+        lowerName.endsWith('.png');
+      if (!allowedExt) {
+        return NextResponse.json(
+          { error: 'فقط فایل‌های PDF، JPG و PNG برای فاکتور یا مستند استعلام مجاز هستند.' },
+          { status: 400 }
         );
-        if (!invoice) return { error: 'فاکتور یافت نشد.', status: 404 as const };
-        if (note.length < 3) {
-          return { error: 'ثبت شرح و نتیجه استعلام الزامی است.', status: 400 as const };
-        }
-        const dataHash = computeInvoiceDataHash(invoice);
-        invoice.status = resultVal === 'verified' ? 'verified' : 'discrepancy';
-        if (resultVal === 'verified') {
-          invoice.verifiedAttachmentVersion = invoice.attachmentVersion;
-          invoice.verifiedDataHash = dataHash;
-        }
-        invoice.verifications.unshift({
-          id: `ver_${Date.now()}`,
-          verifierId: access.user.id,
-          method: 'manual_documented',
-          result: resultVal,
-          note,
-          evidenceFileId: newFileId,
-          evidenceFileName: file.name,
-          attachmentVersion: invoice.attachmentVersion,
-          verifiedAt: now,
-        });
-        invoice.updatedAt = now;
+      }
 
-        db.auditEvents.unshift({
-          id: `aud_${Date.now()}_invv`,
+      const ext = lowerName.split('.').pop() || 'pdf';
+      const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('inv', ext));
+      promotedKey = storageKey;
+      const mimeType =
+        ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';
+
+      const outcome = await mutateDatabase((db) => {
+        const now = new Date().toISOString();
+        const procFolder =
+          db.folders.find((f) => f.projectId === projectId && f.name.includes('فاکتور')) ||
+          db.folders.find((f) => f.projectId === projectId);
+
+        const newFileId = `fil_${Date.now()}_inv`;
+        const fileEntry = {
+          id: newFileId,
           projectId,
-          actorId: access.user.id,
-          actorLabel: access.user.fullName,
-          eventType: 'invoice_verified',
-          title: resultVal === 'verified' ? 'تأیید مستند فاکتور خرید' : 'ثبت مغایرت فاکتور خرید',
-          referenceLabel: `فاکتور شماره ${invoice.invoiceNumber}`,
-          afterValue: resultVal === 'verified' ? 'تأییدشده' : 'دارای مغایرت',
+          folderId: procFolder?.id || '',
+          name: file.fileName,
+          fileType: (ext === 'pdf' ? 'PDF' : 'IMAGE') as 'PDF' | 'IMAGE',
+          currentVersion: 1,
+          updatedAt: now,
+          versions: [
+            {
+              version: 1,
+              fileName: file.fileName,
+              sizeBytes: file.sizeBytes,
+              mimeType,
+              storageKey,
+              uploadedBy: access.user.id,
+              uploadedAt: now,
+              note: action === 'verify_invoice_manual' ? 'مستند استعلام فاکتور' : 'فایل فاکتور خرید',
+            },
+          ],
+        };
+
+        // Case A: Upload evidence + verify invoice manually
+        if (action === 'verify_invoice_manual') {
+          const resultVal = (parsed.fields.result || 'verified') as 'verified' | 'discrepancy';
+          const note = (parsed.fields.note || '').trim();
+          const invoice = db.purchaseInvoices.find(
+            (i) => i.id === invoiceId && i.projectId === projectId
+          );
+          if (!invoice) return { error: 'فاکتور یافت نشد.', status: 404 as const };
+          if (note.length < 3) {
+            return { error: 'ثبت شرح و نتیجه استعلام الزامی است.', status: 400 as const };
+          }
+          db.files.unshift(fileEntry);
+          const dataHash = computeInvoiceDataHash(invoice);
+          invoice.status = resultVal === 'verified' ? 'verified' : 'discrepancy';
+          if (resultVal === 'verified') {
+            invoice.verifiedAttachmentVersion = invoice.attachmentVersion;
+            invoice.verifiedDataHash = dataHash;
+          }
+          invoice.verifications.unshift({
+            id: `ver_${Date.now()}`,
+            verifierId: access.user.id,
+            method: 'manual_documented',
+            result: resultVal,
+            note,
+            evidenceFileId: newFileId,
+            evidenceFileName: file.fileName,
+            attachmentVersion: invoice.attachmentVersion,
+            verifiedAt: now,
+          });
+          invoice.updatedAt = now;
+
+          db.auditEvents.unshift({
+            id: `aud_${Date.now()}_invv`,
+            projectId,
+            actorId: access.user.id,
+            actorLabel: access.user.fullName,
+            eventType: 'invoice_verified',
+            title: resultVal === 'verified' ? 'تأیید مستند فاکتور خرید' : 'ثبت مغایرت فاکتور خرید',
+            referenceLabel: `فاکتور شماره ${invoice.invoiceNumber}`,
+            afterValue: resultVal === 'verified' ? 'تأییدشده' : 'دارای مغایرت',
+            createdAt: now,
+          });
+          return { invoice };
+        }
+
+        // Case B: Upload invoice attachment for a purchase/invoice
+        db.files.unshift(fileEntry);
+        let invoice = invoiceId
+          ? db.purchaseInvoices.find((i) => i.id === invoiceId && i.projectId === projectId)
+          : undefined;
+        const purchase = purchaseId
+          ? db.purchases.find((p) => p.id === purchaseId && p.projectId === projectId)
+          : undefined;
+
+        if (!invoice && purchase?.invoiceId) {
+          invoice = db.purchaseInvoices.find((i) => i.id === purchase.invoiceId);
+        }
+
+        if (!invoice) {
+          invoice = {
+            id: `inv_${Date.now()}`,
+            projectId,
+            sellerName: purchase?.supplier || 'فروشنده ثبت‌نشده',
+            invoiceNumber: `${Math.floor(1000 + Math.random() * 9000)}`,
+            invoiceDate: purchase?.purchaseDate || now.slice(0, 10),
+            totalAmountRial: purchase ? Math.round(purchase.orderedQuantity * purchase.unitPriceRial) : 0,
+            taxInvoiceId: '',
+            status: 'needs_inquiry',
+            attachmentFileId: newFileId,
+            attachmentFileName: file.fileName,
+            attachmentMimeType: mimeType,
+            attachmentVersion: 1,
+            allocations: purchase
+              ? [{ purchaseId: purchase.id, allocatedAmountRial: Math.round(purchase.orderedQuantity * purchase.unitPriceRial) }]
+              : [],
+            verifications: [],
+            preliminaryChecks: {
+              fileUploaded: true,
+              taxIdFormatValid: false,
+              ocrStatus: 'not_run',
+            },
+            updatedAt: now,
+          };
+          db.purchaseInvoices.unshift(invoice);
+          if (purchase) purchase.invoiceId = invoice.id;
+        } else {
+          const wasVerified = invoice.status === 'verified';
+          invoice.attachmentFileId = newFileId;
+          invoice.attachmentFileName = file.fileName;
+          invoice.attachmentMimeType = mimeType;
+          invoice.attachmentVersion += 1;
+          invoice.preliminaryChecks.fileUploaded = true;
+          // Critical rule: uploading a new attachment version invalidates prior verification!
+          if (wasVerified || invoice.status === 'unregistered') {
+            invoice.status = 'needs_inquiry';
+            invoice.verifiedAttachmentVersion = undefined;
+            invoice.verifiedDataHash = undefined;
+          }
+          invoice.updatedAt = now;
+        }
+
+        db.activityEvents.unshift({
+          id: `act_${Date.now()}_invup`,
+          projectId,
+          userId: access.user.id,
+          category: 'upload',
+          actionLabel: `بارگذاری فایل فاکتور «${file.fileName}»`,
+          outcome: 'success',
+          source: 'server_observed',
+          verificationStatus: 'verified',
+          referenceType: 'invoice',
+          referenceId: invoice.id,
+          detail: `نسخه پیوست ${invoice.attachmentVersion} ذخیره شد؛ وضعیت فاکتور: نیازمند استعلام.`,
           createdAt: now,
         });
+
+        refreshProjectDiscrepancies(db, projectId);
         return { invoice };
-      }
-
-      // Case B: Upload invoice attachment for a purchase/invoice
-      let invoice = invoiceId
-        ? db.purchaseInvoices.find((i) => i.id === invoiceId && i.projectId === projectId)
-        : undefined;
-      const purchase = purchaseId
-        ? db.purchases.find((p) => p.id === purchaseId && p.projectId === projectId)
-        : undefined;
-
-      if (!invoice && purchase?.invoiceId) {
-        invoice = db.purchaseInvoices.find((i) => i.id === purchase.invoiceId);
-      }
-
-      if (!invoice) {
-        invoice = {
-          id: `inv_${Date.now()}`,
-          projectId,
-          sellerName: purchase?.supplier || 'فروشنده ثبت‌نشده',
-          invoiceNumber: `${Math.floor(1000 + Math.random() * 9000)}`,
-          invoiceDate: purchase?.purchaseDate || now.slice(0, 10),
-          totalAmountRial: purchase ? Math.round(purchase.orderedQuantity * purchase.unitPriceRial) : 0,
-          taxInvoiceId: '',
-          status: 'needs_inquiry',
-          attachmentFileId: newFileId,
-          attachmentFileName: file.name,
-          attachmentMimeType: mimeType,
-          attachmentVersion: 1,
-          allocations: purchase
-            ? [{ purchaseId: purchase.id, allocatedAmountRial: Math.round(purchase.orderedQuantity * purchase.unitPriceRial) }]
-            : [],
-          verifications: [],
-          preliminaryChecks: {
-            fileUploaded: true,
-            taxIdFormatValid: false,
-            ocrStatus: 'not_run',
-          },
-          updatedAt: now,
-        };
-        db.purchaseInvoices.unshift(invoice);
-        if (purchase) purchase.invoiceId = invoice.id;
-      } else {
-        const wasVerified = invoice.status === 'verified';
-        invoice.attachmentFileId = newFileId;
-        invoice.attachmentFileName = file.name;
-        invoice.attachmentMimeType = mimeType;
-        invoice.attachmentVersion += 1;
-        invoice.preliminaryChecks.fileUploaded = true;
-        // Critical rule: uploading a new attachment version invalidates prior verification!
-        if (wasVerified || invoice.status === 'unregistered') {
-          invoice.status = 'needs_inquiry';
-          invoice.verifiedAttachmentVersion = undefined;
-          invoice.verifiedDataHash = undefined;
-        }
-        invoice.updatedAt = now;
-      }
-
-      db.activityEvents.unshift({
-        id: `act_${Date.now()}_invup`,
-        projectId,
-        userId: access.user.id,
-        category: 'upload',
-        actionLabel: `بارگذاری فایل فاکتور «${file.name}»`,
-        outcome: 'success',
-        source: 'server_observed',
-        verificationStatus: 'verified',
-        referenceType: 'invoice',
-        referenceId: invoice.id,
-        detail: `نسخه پیوست ${invoice.attachmentVersion} ذخیره شد؛ وضعیت فاکتور: نیازمند استعلام.`,
-        createdAt: now,
       });
 
-      refreshProjectDiscrepancies(db, projectId);
-      return { invoice };
-    });
-
-    if ('error' in outcome) {
-      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+      if ('error' in outcome) {
+        deleteUploadedBuffer(storageKey);
+        promotedKey = null;
+        return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+      }
+      promotedKey = null;
+      return NextResponse.json(outcome, { status: 201 });
+    } catch (err) {
+      if (promotedKey) deleteUploadedBuffer(promotedKey);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی پیوست فاکتور.' },
+        { status: 500 }
+      );
+    } finally {
+      parsed.cleanup();
     }
-    return NextResponse.json(outcome, { status: 201 });
   }
 
   // JSON actions

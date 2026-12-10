@@ -1,8 +1,14 @@
+import fs from 'node:fs';
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { readXlsxFirstSheetRows } from '@/lib/xlsxReader';
-import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import {
+  createUniqueStorageKey,
+  deleteUploadedBuffer,
+  mutateDatabase,
+  promoteTempUploadToStorage,
+} from '@/lib/db';
+import { MultipartUploadError, parseMultipartStream } from '@/lib/multipartStream';
 import {
   calculateStageAwareCostEstimate,
   compareBimVersions,
@@ -131,417 +137,469 @@ export async function POST(req: NextRequest) {
     }
     const maxBimMb = Math.max(20, Math.min(500, Number(process.env.MAX_BIM_UPLOAD_MB) || 120));
     const maxBimBytes = maxBimMb * 1024 * 1024;
-    const contentLength = Number(req.headers.get('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > maxBimBytes + 4 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: `حجم فایل بارگذاری از سقف مجاز (${maxBimMb} مگابایت) بیشتر است.` },
-        { status: 413 }
-      );
+    const maxCatalogBytes = 50 * 1024 * 1024;
+
+    let parsedUpload: Awaited<ReturnType<typeof parseMultipartStream>>;
+    try {
+      parsedUpload = await parseMultipartStream(req, {
+        maxFileBytes: maxBimBytes,
+        maxFieldBytes: 6 * 1024 * 1024, // allow clientElements JSON up to 6 MB
+        computeSha256: true,
+        limitExceededMessage: `حجم فایل مدل BIM نباید بیشتر از ${maxBimMb} مگابایت باشد.`,
+        maxFileBytesForPart: ({ fileName, fieldsSoFar }) => {
+          const lower = fileName.toLowerCase();
+          if (fieldsSoFar.action === 'import_catalog' || lower.endsWith('.xlsx') || lower.endsWith('.csv')) {
+            return {
+              maxBytes: maxCatalogBytes,
+              errorMessage: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.',
+            };
+          }
+          return {
+            maxBytes: maxBimBytes,
+            errorMessage: `حجم فایل مدل BIM نباید بیشتر از ${maxBimMb} مگابایت باشد.`,
+          };
+        },
+      });
+    } catch (err) {
+      if (err instanceof MultipartUploadError) {
+        return NextResponse.json({ error: err.message }, { status: err.httpStatus });
+      }
+      return NextResponse.json({ error: 'خطا در دریافت فایل بارگذاری‌شده.' }, { status: 400 });
     }
 
-    const formData = await req.formData();
-    const action = String(formData.get('action') || 'upload_ifc');
-    const projectId = String(formData.get('projectId') || '');
-    const file = formData.get('file');
+    let promotedKey: string | null = null;
+    try {
+      const action = String(parsedUpload.fields.action || 'upload_ifc');
+      const projectId = String(parsedUpload.fields.projectId || '');
+      const file = parsedUpload.getFile('file') || parsedUpload.getFile();
 
-    if (!projectId || !file || typeof file === 'string') {
-      return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
-    }
+      if (!projectId || !file) {
+        return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
+      }
 
-    const access = requireProjectAccess(req, projectId, 'manage_bim', auth.db);
-    if ('errorStatus' in access) {
-      return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
-    }
+      const access = requireProjectAccess(req, projectId, 'manage_bim', auth.db);
+      if ('errorStatus' in access) {
+        return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
 
-    const buf = Buffer.from(await file.arrayBuffer());
-    if (action === 'import_catalog' && buf.length > 50 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.' },
-        { status: 413 }
-      );
-    }
-    if (buf.length > maxBimBytes) {
-      return NextResponse.json(
-        { error: `حجم فایل مدل BIM نباید بیشتر از ${maxBimMb} مگابایت باشد.` },
-        { status: 413 }
-      );
-    }
-
-    const now = new Date().toISOString();
-
-    if (action === 'import_catalog') {
-      const lower = file.name.toLowerCase();
-      if (!lower.endsWith('.xlsx') && !lower.endsWith('.csv')) {
+      if (action === 'import_catalog' && file.sizeBytes > maxCatalogBytes) {
         return NextResponse.json(
-          { error: 'برای بارگذاری فهرست‌بها فقط فایل‌های XLSX یا CSV پشتیبانی می‌شوند.' },
-          { status: 400 }
+          { error: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.' },
+          { status: 413 }
+        );
+      }
+      if (file.sizeBytes > maxBimBytes) {
+        return NextResponse.json(
+          { error: `حجم فایل مدل BIM نباید بیشتر از ${maxBimMb} مگابایت باشد.` },
+          { status: 413 }
         );
       }
 
-      const title = String(formData.get('title') || '').trim() || `فهرست‌بها (${file.name})`;
-      const yearVersion = String(formData.get('yearVersion') || '۱۴۰۵').trim();
-      const discipline = String(formData.get('discipline') || 'ابنیه و معماری').trim();
+      const now = new Date().toISOString();
 
-      let parsed: Awaited<ReturnType<typeof parseCatalogFile>>;
-      try {
-        parsed = await parseCatalogFile(file.name, buf);
-      } catch {
-        return NextResponse.json(
-          { error: 'خواندن فایل اکسل/CSV با خطا مواجه شد. لطفاً از ساختار ستون‌های استاندارد (کد، شرح، واحد، نرخ ریال) اطمینان حاصل کنید.' },
-          { status: 400 }
-        );
+      if (action === 'import_catalog') {
+        const lower = file.fileName.toLowerCase();
+        if (!lower.endsWith('.xlsx') && !lower.endsWith('.csv')) {
+          return NextResponse.json(
+            { error: 'برای بارگذاری فهرست‌بها فقط فایل‌های XLSX یا CSV پشتیبانی می‌شوند.' },
+            { status: 400 }
+          );
+        }
+
+        const title = String(parsedUpload.fields.title || '').trim() || `فهرست‌بها (${file.fileName})`;
+        const yearVersion = String(parsedUpload.fields.yearVersion || '۱۴۰۵').trim();
+        const discipline = String(parsedUpload.fields.discipline || 'ابنیه و معماری').trim();
+
+        let parsed: Awaited<ReturnType<typeof parseCatalogFile>>;
+        try {
+          // Read bounded catalog file from disk temp file (<= 50 MB)
+          const catalogBuf = fs.readFileSync(file.tempPath);
+          parsed = await parseCatalogFile(file.fileName, catalogBuf);
+        } catch {
+          return NextResponse.json(
+            { error: 'خواندن فایل اکسل/CSV با خطا مواجه شد. لطفاً از ساختار ستون‌های استاندارد (کد، شرح، واحد، نرخ ریال) اطمینان حاصل کنید.' },
+            { status: 400 }
+          );
+        }
+
+        if (parsed.items.length === 0) {
+          return NextResponse.json(
+            {
+              error:
+                'هیچ ردیف معتبری از فایل فهرست‌بها استخراج نشد. ترتیب ستون‌ها باید: کد، شرح، واحد، نرخ (ریال)، نوع عملیات، رشته باشد.',
+              warnings: parsed.warnings,
+            },
+            { status: 400 }
+          );
+        }
+
+        const ext = lower.endsWith('.csv') ? 'csv' : 'xlsx';
+        const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('cat', ext));
+        promotedKey = storageKey;
+
+        const catalog = await mutateDatabase((db) => {
+          const bimFolder =
+            db.folders.find((f) => f.projectId === projectId && f.name.includes('BIM')) ||
+            db.folders.find((f) => f.projectId === projectId);
+          const fileId = `fil_${Date.now()}_cat`;
+          db.files.unshift({
+            id: fileId,
+            projectId,
+            folderId: bimFolder?.id || '',
+            name: file.fileName,
+            fileType: 'XLSX',
+            currentVersion: 1,
+            updatedAt: now,
+            versions: [
+              {
+                version: 1,
+                fileName: file.fileName,
+                sizeBytes: file.sizeBytes,
+                mimeType: file.mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                storageKey,
+                uploadedBy: access.user.id,
+                uploadedAt: now,
+                note: `ورود فایل فهرست‌بها ${yearVersion}`,
+              },
+            ],
+          });
+
+          const rec: ScheduleOfRatesCatalog = {
+            id: `cat_${Date.now()}`,
+            projectId,
+            title,
+            yearVersion,
+            discipline,
+            currency: 'IRR',
+            sourceFileId: fileId,
+            sourceFileName: file.fileName,
+            status: 'pending_confirmation',
+            isSampleData: false,
+            validationSummary: {
+              totalRows: parsed.totalRows,
+              validRows: parsed.items.length,
+              warnings: parsed.warnings,
+            },
+            items: parsed.items,
+            createdAt: now,
+          };
+          db.rateCatalogs.unshift(rec);
+
+          db.auditEvents.unshift({
+            id: `aud_${Date.now()}_cat`,
+            projectId,
+            actorId: access.user.id,
+            actorLabel: access.user.fullName,
+            eventType: 'bim_updated',
+            title: 'بارگذاری فایل فهرست‌بها (در انتظار تأیید)',
+            referenceLabel: `${rec.title} (${rec.items.length} ردیف معتبر)`,
+            createdAt: now,
+          });
+          return rec;
+        });
+
+        promotedKey = null;
+        return NextResponse.json({ catalog }, { status: 201 });
       }
 
-      if (parsed.items.length === 0) {
+      // Action: upload_ifc / upload_bim (honest validation: accepts IFC; native RVT/PLN rejected with export guidance)
+      const lowerName = file.fileName.toLowerCase();
+      const isNativeUnsupported =
+        lowerName.endsWith('.rvt') ||
+        lowerName.endsWith('.rfa') ||
+        lowerName.endsWith('.pln') ||
+        lowerName.endsWith('.pla') ||
+        lowerName.endsWith('.bpn') ||
+        lowerName.endsWith('.bimx');
+
+      const fullSha256 = file.sha256 || '';
+
+      if (!lowerName.endsWith('.ifc') && !isNativeUnsupported) {
         return NextResponse.json(
           {
             error:
-              'هیچ ردیف معتبری از فایل فهرست‌بها استخراج نشد. ترتیب ستون‌ها باید: کد، شرح، واحد، نرخ (ریال)، نوع عملیات، رشته باشد.',
-            warnings: parsed.warnings,
+              'فرمت فایل پشتیبانی نمی‌شود. برای ورود دقیق و قابل ممیزی مدل، فایل استاندارد IFC (.ifc) بارگذاری کنید.',
           },
           { status: 400 }
         );
       }
 
-      const ext = lower.endsWith('.csv') ? 'csv' : 'xlsx';
-      const storageKey = saveUploadedBuffer(createUniqueStorageKey('cat', ext), buf);
+      const modelName = String(parsedUpload.fields.modelName || 'مدل معماری').trim().slice(0, 120);
+      const discipline = String(parsedUpload.fields.discipline || 'architecture') as DisciplineKey;
+      const versionNote = String(parsedUpload.fields.versionNote || 'نسخه جدید مدل BIM').trim().slice(0, 200);
+      const clientElementsJson = parsedUpload.fields.clientElements;
+      const clientSchema = String(parsedUpload.fields.schemaVersion || '').trim().slice(0, 40);
 
-      const catalog = await mutateDatabase((db) => {
+      const clampCoord = (n: unknown) => {
+        const num = Number(n);
+        return Number.isFinite(num) ? Math.max(-500, Math.min(500, Math.round(num * 100) / 100)) : 0;
+      };
+      const clampDim = (n: unknown) => {
+        const num = Number(n);
+        return Number.isFinite(num) ? Math.max(0.05, Math.min(200, Math.round(num * 100) / 100)) : 1;
+      };
+
+      let sanitizedClientElements: BimElementQuantity[] = [];
+      if (typeof clientElementsJson === 'string' && clientElementsJson.trim()) {
+        try {
+          const parsedClient = JSON.parse(clientElementsJson) as BimElementQuantity[];
+          if (Array.isArray(parsedClient) && parsedClient.length > 0) {
+            sanitizedClientElements = parsedClient.slice(0, 300).map((el, idx) => {
+              const dims: [number, number, number] = [
+                clampDim(el.dimensions?.[0]),
+                clampDim(el.dimensions?.[1]),
+                clampDim(el.dimensions?.[2]),
+              ];
+              const pos: [number, number, number] = [
+                clampCoord(el.position?.[0]),
+                clampCoord(el.position?.[1]),
+                clampCoord(el.position?.[2]),
+              ];
+              const ifcType = String(el.ifcType || 'IfcWall').slice(0, 40);
+              const calc = computeElementTakeoffValue(ifcType, dims);
+              const rawRot = Number(el.rotationY);
+              const rotationY = Number.isFinite(rawRot) ? Math.round(rawRot * 10000) / 10000 : 0;
+              return {
+                globalId: String(el.globalId || `EL_${Date.now()}_${idx}`).slice(0, 64),
+                expressId: Number.isFinite(Number(el.expressId)) ? Number(el.expressId) : idx + 1,
+                name: String(el.name || `${ifcType} #${idx + 1}`).slice(0, 120),
+                ifcType,
+                storey: String(el.storey || 'طبقه همکف').slice(0, 60),
+                quantityType: el.quantityType || calc.quantityType,
+                originalUnit: el.originalUnit || calc.originalUnit,
+                normalizedUnit: el.normalizedUnit || calc.normalizedUnit,
+                value: Number.isFinite(Number(el.value)) && Number(el.value) >= 0 ? Number(el.value) : calc.value,
+                source: el.source || 'ifc_model',
+                originKind: 'ifc_reference',
+                layerId: 'lyr_ifc_ref',
+                layerName: 'مرجع IFC (فقط‌خواندنی)',
+                position: pos,
+                dimensions: dims,
+                rotationY,
+                typeCode: el.typeCode ? String(el.typeCode).slice(0, 24) : undefined,
+                material: el.material ? String(el.material).slice(0, 80) : undefined,
+                psets: el.psets
+                  ? {
+                      isExternal: typeof el.psets.isExternal === 'boolean' ? el.psets.isExternal : undefined,
+                      loadBearing: typeof el.psets.loadBearing === 'boolean' ? el.psets.loadBearing : undefined,
+                      fireRating: el.psets.fireRating ? String(el.psets.fireRating).slice(0, 32) : undefined,
+                      acousticRating: el.psets.acousticRating ? String(el.psets.acousticRating).slice(0, 32) : undefined,
+                      reference: el.psets.reference ? String(el.psets.reference).slice(0, 32) : undefined,
+                    }
+                  : undefined,
+              };
+            });
+          }
+        } catch {
+          // ignore invalid client JSON
+        }
+      }
+
+      let extractedElements: BimElementQuantity[] = [];
+      let schemaVersion = clientSchema || 'IFC4';
+      let processingEngine: BimModelVersion['processingEngine'] = 'web_ifc';
+      let sourceFormat: BimModelVersion['sourceFormat'] = 'ifc';
+      let sourceSoftware: string | undefined;
+      let importNotice: string | undefined;
+      let sheets = getDefaultBimSheets(modelName);
+      let validationReport: BimImportValidationReport | undefined;
+
+      // Optional external IfcOpenShell/IfcDiff worker if configured (IFC only)
+      if (lowerName.endsWith('.ifc') && process.env.IFC_WORKER_URL && process.env.IFC_WORKER_URL.trim().length > 8) {
+        try {
+          const workerForm = new FormData();
+          const workerBuf = fs.readFileSync(file.tempPath);
+          workerForm.append('file', new Blob([new Uint8Array(workerBuf)]), file.fileName);
+          const wRes = await fetch(`${process.env.IFC_WORKER_URL.replace(/\/$/, '')}/parse`, {
+            method: 'POST',
+            body: workerForm,
+          });
+          if (wRes.ok) {
+            const wJson = (await wRes.json()) as {
+              schemaVersion?: string;
+              elements?: BimElementQuantity[];
+            };
+            if (Array.isArray(wJson.elements) && wJson.elements.length > 0) {
+              extractedElements = wJson.elements.map((el) => ({
+                ...el,
+                originKind: 'ifc_reference',
+                layerId: el.layerId || 'lyr_ifc_ref',
+                layerName: el.layerName || 'مرجع IFC (فقط‌خواندنی)',
+              }));
+              schemaVersion = wJson.schemaVersion || 'IFC4';
+              processingEngine = 'ifc_openshell_worker';
+              sourceFormat = 'ifc';
+              sourceSoftware = 'IfcOpenShell Worker';
+            }
+          }
+        } catch {
+          // Fallback transparently to client web-ifc / unified parser
+        }
+      }
+
+      if (extractedElements.length === 0) {
+        // Read only a bounded <= 24 MB head slice from disk for header/entity inspection
+        const inspectBytes = Math.min(file.sizeBytes, 24 * 1024 * 1024);
+        const inspectBuf = Buffer.alloc(inspectBytes);
+        if (inspectBytes > 0) {
+          const fd = fs.openSync(file.tempPath, 'r');
+          try {
+            let offset = 0;
+            while (offset < inspectBytes) {
+              const read = fs.readSync(fd, inspectBuf, offset, inspectBytes - offset, offset);
+              if (read <= 0) break;
+              offset += read;
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+        const parsed = parseBimSourceFile(file.fileName, inspectBuf, sanitizedClientElements);
+        validationReport = {
+          ...parsed.validationReport,
+          checksumSha256: fullSha256,
+          byteLength: file.sizeBytes,
+        };
+        if (parsed.error) {
+          return NextResponse.json(
+            { error: parsed.error, validationReport },
+            { status: 400 }
+          );
+        }
+        extractedElements = parsed.elements;
+        schemaVersion = clientSchema || parsed.schemaVersion;
+        processingEngine = parsed.processingEngine;
+        sourceFormat = parsed.sourceFormat;
+        sourceSoftware = parsed.sourceSoftware;
+        importNotice = parsed.importNotice;
+        sheets = parsed.sheets;
+      }
+
+      const safeExt = lowerName.split('.').pop()?.replace(/[^a-z0-9]/g, '') || 'ifc';
+      const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('bim', safeExt));
+      promotedKey = storageKey;
+      const projectFileType = lowerName.endsWith('.ifc') ? 'IFC' : '3D';
+      const mimeType = lowerName.endsWith('.ifc') ? 'application/x-step' : 'application/octet-stream';
+
+      const version = await mutateDatabase((db) => {
         const bimFolder =
           db.folders.find((f) => f.projectId === projectId && f.name.includes('BIM')) ||
           db.folders.find((f) => f.projectId === projectId);
-        const fileId = `fil_${Date.now()}_cat`;
-        db.files.unshift({
-          id: fileId,
-          projectId,
-          folderId: bimFolder?.id || '',
-          name: file.name,
-          fileType: 'XLSX',
-          currentVersion: 1,
-          updatedAt: now,
-          versions: [
-            {
-              version: 1,
-              fileName: file.name,
-              sizeBytes: buf.length,
-              mimeType: file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-              storageKey,
-              uploadedBy: access.user.id,
-              uploadedAt: now,
-              note: `ورود فایل فهرست‌بها ${yearVersion}`,
-            },
-          ],
-        });
 
-        const rec: ScheduleOfRatesCatalog = {
-          id: `cat_${Date.now()}`,
+        // Link to project file versioning
+        let projFile = db.files.find(
+          (f) => f.projectId === projectId && (f.fileType === 'IFC' || f.fileType === '3D')
+        );
+        if (projFile) {
+          const nextVer = projFile.currentVersion + 1;
+          projFile.currentVersion = nextVer;
+          projFile.updatedAt = now;
+          projFile.versions.unshift({
+            version: nextVer,
+            fileName: file.fileName,
+            sizeBytes: file.sizeBytes,
+            mimeType,
+            storageKey,
+            uploadedBy: access.user.id,
+            uploadedAt: now,
+            note: versionNote,
+          });
+        } else {
+          projFile = {
+            id: `fil_${Date.now()}_bim`,
+            projectId,
+            folderId: bimFolder?.id || '',
+            name: file.fileName,
+            fileType: projectFileType,
+            currentVersion: 1,
+            updatedAt: now,
+            versions: [
+              {
+                version: 1,
+                fileName: file.fileName,
+                sizeBytes: file.sizeBytes,
+                mimeType,
+                storageKey,
+                uploadedBy: access.user.id,
+                uploadedAt: now,
+                note: versionNote,
+              },
+            ],
+          };
+          db.files.unshift(projFile);
+        }
+
+        const existingVersions = db.bimVersions.filter(
+          (b) => b.projectId === projectId && b.discipline === discipline
+        );
+        const nextNum =
+          existingVersions.reduce((max, b) => Math.max(max, b.versionNumber), 0) + 1;
+
+        const modelVer: BimModelVersion = {
+          id: `bim_${Date.now()}`,
           projectId,
-          title,
-          yearVersion,
+          modelName,
           discipline,
-          currency: 'IRR',
-          sourceFileId: fileId,
-          sourceFileName: file.name,
-          status: 'pending_confirmation',
-          isSampleData: false,
-          validationSummary: {
-            totalRows: parsed.totalRows,
-            validRows: parsed.items.length,
-            warnings: parsed.warnings,
-          },
-          items: parsed.items,
-          createdAt: now,
+          versionNumber: nextNum,
+          versionNote,
+          status: 'ready',
+          processingEngine,
+          sourceFormat,
+          sourceSoftware,
+          importNotice,
+          checksumSha256: fullSha256,
+          byteLength: file.sizeBytes,
+          validationReport,
+          sheets,
+          fileId: projFile.id,
+          fileName: file.fileName,
+          schemaVersion,
+          elements: extractedElements,
+          uploadedBy: access.user.id,
+          uploadedAt: now,
         };
-        db.rateCatalogs.unshift(rec);
+        db.bimVersions.unshift(modelVer);
 
         db.auditEvents.unshift({
-          id: `aud_${Date.now()}_cat`,
+          id: `aud_${Date.now()}_bim`,
           projectId,
           actorId: access.user.id,
           actorLabel: access.user.fullName,
           eventType: 'bim_updated',
-          title: 'بارگذاری فایل فهرست‌بها (در انتظار تأیید)',
-          referenceLabel: `${rec.title} (${rec.items.length} ردیف معتبر)`,
+          title: `بارگذاری نسخه جدید مدل BIM (${safeExt.toUpperCase()})`,
+          referenceLabel: `${modelName} — نسخه ${nextNum} (${file.fileName})`,
           createdAt: now,
         });
-        return rec;
-      });
 
-      return NextResponse.json({ catalog }, { status: 201 });
-    }
-
-    // Action: upload_ifc / upload_bim (honest validation: accepts IFC; native RVT/PLN rejected with export guidance)
-    const lowerName = file.name.toLowerCase();
-    const isNativeUnsupported =
-      lowerName.endsWith('.rvt') ||
-      lowerName.endsWith('.rfa') ||
-      lowerName.endsWith('.pln') ||
-      lowerName.endsWith('.pla') ||
-      lowerName.endsWith('.bpn') ||
-      lowerName.endsWith('.bimx');
-
-    const fullSha256 = crypto.createHash('sha256').update(buf).digest('hex');
-
-    if (!lowerName.endsWith('.ifc') && !isNativeUnsupported) {
-      return NextResponse.json(
-        {
-          error:
-            'فرمت فایل پشتیبانی نمی‌شود. برای ورود دقیق و قابل ممیزی مدل، فایل استاندارد IFC (.ifc) بارگذاری کنید.',
-        },
-        { status: 400 }
-      );
-    }
-
-    const modelName = String(formData.get('modelName') || 'مدل معماری').trim().slice(0, 120);
-    const discipline = String(formData.get('discipline') || 'architecture') as DisciplineKey;
-    const versionNote = String(formData.get('versionNote') || 'نسخه جدید مدل BIM').trim().slice(0, 200);
-    const clientElementsJson = formData.get('clientElements');
-    const clientSchema = String(formData.get('schemaVersion') || '').trim().slice(0, 40);
-
-    const clampCoord = (n: unknown) => {
-      const num = Number(n);
-      return Number.isFinite(num) ? Math.max(-500, Math.min(500, Math.round(num * 100) / 100)) : 0;
-    };
-    const clampDim = (n: unknown) => {
-      const num = Number(n);
-      return Number.isFinite(num) ? Math.max(0.05, Math.min(200, Math.round(num * 100) / 100)) : 1;
-    };
-
-    let sanitizedClientElements: BimElementQuantity[] = [];
-    if (typeof clientElementsJson === 'string' && clientElementsJson.trim()) {
-      try {
-        const parsedClient = JSON.parse(clientElementsJson) as BimElementQuantity[];
-        if (Array.isArray(parsedClient) && parsedClient.length > 0) {
-          sanitizedClientElements = parsedClient.slice(0, 300).map((el, idx) => {
-            const dims: [number, number, number] = [
-              clampDim(el.dimensions?.[0]),
-              clampDim(el.dimensions?.[1]),
-              clampDim(el.dimensions?.[2]),
-            ];
-            const pos: [number, number, number] = [
-              clampCoord(el.position?.[0]),
-              clampCoord(el.position?.[1]),
-              clampCoord(el.position?.[2]),
-            ];
-            const ifcType = String(el.ifcType || 'IfcWall').slice(0, 40);
-            const calc = computeElementTakeoffValue(ifcType, dims);
-            const rawRot = Number(el.rotationY);
-            const rotationY = Number.isFinite(rawRot) ? Math.round(rawRot * 10000) / 10000 : 0;
-            return {
-              globalId: String(el.globalId || `EL_${Date.now()}_${idx}`).slice(0, 64),
-              expressId: Number.isFinite(Number(el.expressId)) ? Number(el.expressId) : idx + 1,
-              name: String(el.name || `${ifcType} #${idx + 1}`).slice(0, 120),
-              ifcType,
-              storey: String(el.storey || 'طبقه همکف').slice(0, 60),
-              quantityType: el.quantityType || calc.quantityType,
-              originalUnit: el.originalUnit || calc.originalUnit,
-              normalizedUnit: el.normalizedUnit || calc.normalizedUnit,
-              value: Number.isFinite(Number(el.value)) && Number(el.value) >= 0 ? Number(el.value) : calc.value,
-              source: el.source || 'ifc_model',
-              originKind: 'ifc_reference',
-              layerId: 'lyr_ifc_ref',
-              layerName: 'مرجع IFC (فقط‌خواندنی)',
-              position: pos,
-              dimensions: dims,
-              rotationY,
-              typeCode: el.typeCode ? String(el.typeCode).slice(0, 24) : undefined,
-              material: el.material ? String(el.material).slice(0, 80) : undefined,
-              psets: el.psets
-                ? {
-                    isExternal: typeof el.psets.isExternal === 'boolean' ? el.psets.isExternal : undefined,
-                    loadBearing: typeof el.psets.loadBearing === 'boolean' ? el.psets.loadBearing : undefined,
-                    fireRating: el.psets.fireRating ? String(el.psets.fireRating).slice(0, 32) : undefined,
-                    acousticRating: el.psets.acousticRating ? String(el.psets.acousticRating).slice(0, 32) : undefined,
-                    reference: el.psets.reference ? String(el.psets.reference).slice(0, 32) : undefined,
-                  }
-                : undefined,
-            };
-          });
-        }
-      } catch {
-        // ignore invalid client JSON
-      }
-    }
-
-    let extractedElements: BimElementQuantity[] = [];
-    let schemaVersion = clientSchema || 'IFC4';
-    let processingEngine: BimModelVersion['processingEngine'] = 'web_ifc';
-    let sourceFormat: BimModelVersion['sourceFormat'] = 'ifc';
-    let sourceSoftware: string | undefined;
-    let importNotice: string | undefined;
-    let sheets = getDefaultBimSheets(modelName);
-    let validationReport: BimImportValidationReport | undefined;
-
-    // Optional external IfcOpenShell/IfcDiff worker if configured (IFC only)
-    if (lowerName.endsWith('.ifc') && process.env.IFC_WORKER_URL && process.env.IFC_WORKER_URL.trim().length > 8) {
-      try {
-        const workerForm = new FormData();
-        workerForm.append('file', new Blob([new Uint8Array(buf)]), file.name);
-        const wRes = await fetch(`${process.env.IFC_WORKER_URL.replace(/\/$/, '')}/parse`, {
-          method: 'POST',
-          body: workerForm,
-        });
-        if (wRes.ok) {
-          const wJson = (await wRes.json()) as {
-            schemaVersion?: string;
-            elements?: BimElementQuantity[];
-          };
-          if (Array.isArray(wJson.elements) && wJson.elements.length > 0) {
-            extractedElements = wJson.elements.map((el) => ({
-              ...el,
-              originKind: 'ifc_reference',
-              layerId: el.layerId || 'lyr_ifc_ref',
-              layerName: el.layerName || 'مرجع IFC (فقط‌خواندنی)',
-            }));
-            schemaVersion = wJson.schemaVersion || 'IFC4';
-            processingEngine = 'ifc_openshell_worker';
-            sourceFormat = 'ifc';
-            sourceSoftware = 'IfcOpenShell Worker';
-          }
-        }
-      } catch {
-        // Fallback transparently to client web-ifc / unified parser
-      }
-    }
-
-    if (extractedElements.length === 0) {
-      // Slice safely to 24MB for text/header inspection so very large models never overflow string allocation
-      const inspectBuf = buf.length > 24 * 1024 * 1024 ? buf.subarray(0, 24 * 1024 * 1024) : buf;
-      const parsed = parseBimSourceFile(file.name, inspectBuf, sanitizedClientElements);
-      validationReport = {
-        ...parsed.validationReport,
-        checksumSha256: fullSha256,
-        byteLength: buf.length,
-      };
-      if (parsed.error) {
-        return NextResponse.json(
-          { error: parsed.error, validationReport },
-          { status: 400 }
-        );
-      }
-      extractedElements = parsed.elements;
-      schemaVersion = clientSchema || parsed.schemaVersion;
-      processingEngine = parsed.processingEngine;
-      sourceFormat = parsed.sourceFormat;
-      sourceSoftware = parsed.sourceSoftware;
-      importNotice = parsed.importNotice;
-      sheets = parsed.sheets;
-    }
-
-    const safeExt = lowerName.split('.').pop()?.replace(/[^a-z0-9]/g, '') || 'ifc';
-    const storageKey = saveUploadedBuffer(createUniqueStorageKey('bim', safeExt), buf);
-    const projectFileType = lowerName.endsWith('.ifc') ? 'IFC' : '3D';
-    const mimeType = lowerName.endsWith('.ifc') ? 'application/x-step' : 'application/octet-stream';
-
-    const version = await mutateDatabase((db) => {
-      const bimFolder =
-        db.folders.find((f) => f.projectId === projectId && f.name.includes('BIM')) ||
-        db.folders.find((f) => f.projectId === projectId);
-
-      // Link to project file versioning
-      let projFile = db.files.find(
-        (f) => f.projectId === projectId && (f.fileType === 'IFC' || f.fileType === '3D')
-      );
-      if (projFile) {
-        const nextVer = projFile.currentVersion + 1;
-        projFile.currentVersion = nextVer;
-        projFile.updatedAt = now;
-        projFile.versions.unshift({
-          version: nextVer,
-          fileName: file.name,
-          sizeBytes: buf.length,
-          mimeType,
-          storageKey,
-          uploadedBy: access.user.id,
-          uploadedAt: now,
-          note: versionNote,
-        });
-      } else {
-        projFile = {
-          id: `fil_${Date.now()}_bim`,
+        db.activityEvents.unshift({
+          id: `act_${Date.now()}_bim`,
           projectId,
-          folderId: bimFolder?.id || '',
-          name: file.name,
-          fileType: projectFileType,
-          currentVersion: 1,
-          updatedAt: now,
-          versions: [
-            {
-              version: 1,
-              fileName: file.name,
-              sizeBytes: buf.length,
-              mimeType,
-              storageKey,
-              uploadedBy: access.user.id,
-              uploadedAt: now,
-              note: versionNote,
-            },
-          ],
-        };
-        db.files.unshift(projFile);
-      }
+          userId: access.user.id,
+          category: 'upload',
+          actionLabel: `بارگذاری مدل BIM «${file.fileName}»`,
+          outcome: 'success',
+          source: 'server_observed',
+          verificationStatus: 'verified',
+          referenceType: 'bim',
+          referenceId: modelVer.id,
+          detail: `${extractedElements.length} عنصر از فایل ${schemaVersion} استخراج و ذخیره شد.`,
+          createdAt: now,
+        });
 
-      const existingVersions = db.bimVersions.filter(
-        (b) => b.projectId === projectId && b.discipline === discipline
+        return modelVer;
+      });
+
+      promotedKey = null;
+      return NextResponse.json({ bimVersion: version }, { status: 201 });
+    } catch (err) {
+      if (promotedKey) deleteUploadedBuffer(promotedKey);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی مدل یا فهرست‌بها.' },
+        { status: 500 }
       );
-      const nextNum =
-        existingVersions.reduce((max, b) => Math.max(max, b.versionNumber), 0) + 1;
-
-      const modelVer: BimModelVersion = {
-        id: `bim_${Date.now()}`,
-        projectId,
-        modelName,
-        discipline,
-        versionNumber: nextNum,
-        versionNote,
-        status: 'ready',
-        processingEngine,
-        sourceFormat,
-        sourceSoftware,
-        importNotice,
-        checksumSha256: fullSha256,
-        byteLength: buf.length,
-        validationReport,
-        sheets,
-        fileId: projFile.id,
-        fileName: file.name,
-        schemaVersion,
-        elements: extractedElements,
-        uploadedBy: access.user.id,
-        uploadedAt: now,
-      };
-      db.bimVersions.unshift(modelVer);
-
-      db.auditEvents.unshift({
-        id: `aud_${Date.now()}_bim`,
-        projectId,
-        actorId: access.user.id,
-        actorLabel: access.user.fullName,
-        eventType: 'bim_updated',
-        title: `بارگذاری نسخه جدید مدل BIM (${safeExt.toUpperCase()})`,
-        referenceLabel: `${modelName} — نسخه ${nextNum} (${file.name})`,
-        createdAt: now,
-      });
-
-      db.activityEvents.unshift({
-        id: `act_${Date.now()}_bim`,
-        projectId,
-        userId: access.user.id,
-        category: 'upload',
-        actionLabel: `بارگذاری مدل BIM «${file.name}»`,
-        outcome: 'success',
-        source: 'server_observed',
-        verificationStatus: 'verified',
-        referenceType: 'bim',
-        referenceId: modelVer.id,
-        detail: `${extractedElements.length} عنصر از فایل ${schemaVersion} استخراج و ذخیره شد.`,
-        createdAt: now,
-      });
-
-      return modelVer;
-    });
-
-    return NextResponse.json({ bimVersion: version }, { status: 201 });
+    } finally {
+      parsedUpload.cleanup();
+    }
   }
 
   // JSON actions

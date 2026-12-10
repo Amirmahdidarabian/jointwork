@@ -1,6 +1,20 @@
+import fs from 'node:fs';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
-import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import { resolveMeetingDurationSec } from '@/lib/audioDuration';
+import {
+  clampChatLimit,
+  compareChatMessages,
+  encodeChatCursor,
+  sliceChatChannelMessages,
+} from '@/lib/chatPagination';
+import {
+  createUniqueStorageKey,
+  deleteUploadedBuffer,
+  mutateDatabase,
+  promoteTempUploadToStorage,
+} from '@/lib/db';
+import { MultipartUploadError, parseMultipartStream } from '@/lib/multipartStream';
 import { getAccessibleProjects } from '@/lib/rbac';
 import type { ChatMessage } from '@/lib/types';
 
@@ -20,15 +34,65 @@ export async function GET(req: NextRequest) {
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
+
   const accessibleIds = new Set(getAccessibleProjects(auth.db, auth.user.id).map((p) => p.id));
   const chatChannels = auth.db.chatChannels.filter(
     (c) => accessibleIds.has(c.projectId) && c.participantIds.includes(auth.user.id)
   );
-  const channelIds = new Set(chatChannels.map((c) => c.id));
-  const chatMessages = auth.db.chatMessages.filter(
-    (m) => accessibleIds.has(m.projectId) && channelIds.has(m.channelId)
-  );
-  return NextResponse.json({ chatChannels, chatMessages });
+  const channelMap = new Map(chatChannels.map((c) => [c.id, c]));
+
+  const url = req.nextUrl;
+  const channelId = url.searchParams.get('channelId')?.trim() || '';
+  const before = url.searchParams.get('before')?.trim() || null;
+  const after = url.searchParams.get('after')?.trim() || null;
+  const limit = clampChatLimit(url.searchParams.get('limit'));
+
+  if (channelId) {
+    const channel = channelMap.get(channelId);
+    if (!channel) {
+      const existsInDb = auth.db.chatChannels.some((c) => c.id === channelId);
+      return NextResponse.json(
+        { error: existsInDb ? 'دسترسی به این کانال چت مجاز نیست.' : 'کانال چت یافت نشد.' },
+        { status: existsInDb ? 403 : 404 }
+      );
+    }
+
+    const channelMsgs = auth.db.chatMessages.filter(
+      (m) => m.channelId === channel.id && m.projectId === channel.projectId
+    );
+    const slice = sliceChatChannelMessages(channelMsgs, { limit, before, after });
+
+    return NextResponse.json({
+      chatChannels,
+      chatMessages: slice.messages,
+      hasMoreOlder: slice.hasMoreOlder,
+      hasMoreByChannel: { [channel.id]: slice.hasMoreOlder },
+      oldestCursor: slice.oldestCursor,
+      newestCursor: slice.newestCursor,
+    });
+  }
+
+  const allSliced: ChatMessage[] = [];
+  const hasMoreByChannel: Record<string, boolean> = {};
+
+  for (const ch of chatChannels) {
+    const chMsgs = auth.db.chatMessages.filter(
+      (m) => m.channelId === ch.id && m.projectId === ch.projectId
+    );
+    const slice = sliceChatChannelMessages(chMsgs, { limit, before, after });
+    allSliced.push(...slice.messages);
+    hasMoreByChannel[ch.id] = slice.hasMoreOlder;
+  }
+
+  allSliced.sort(compareChatMessages);
+
+  return NextResponse.json({
+    chatChannels,
+    chatMessages: allSliced,
+    hasMoreByChannel,
+    oldestCursor: allSliced.length > 0 ? encodeChatCursor(allSliced[0]) : null,
+    newestCursor: allSliced.length > 0 ? encodeChatCursor(allSliced[allSliced.length - 1]) : null,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -39,98 +103,139 @@ export async function POST(req: NextRequest) {
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
-    const contentLength = Number(req.headers.get('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_AUDIO_BYTES + 2 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
-        { status: 413 }
-      );
+
+    let parsed: Awaited<ReturnType<typeof parseMultipartStream>>;
+    try {
+      parsed = await parseMultipartStream(req, {
+        maxFileBytes: MAX_AUDIO_BYTES,
+        limitExceededMessage: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.',
+      });
+    } catch (err) {
+      if (err instanceof MultipartUploadError) {
+        return NextResponse.json({ error: err.message }, { status: err.httpStatus });
+      }
+      return NextResponse.json({ error: 'خطا در دریافت فایل صوتی.' }, { status: 400 });
     }
 
-    const formData = await req.formData();
-    const projectId = String(formData.get('projectId') || '');
-    const channelId = String(formData.get('channelId') || '');
-    const rawDuration = Number(formData.get('durationSec') || 1);
-    const durationSec = Number.isFinite(rawDuration)
-      ? Math.max(1, Math.min(3600, Math.round(rawDuration)))
-      : 1;
-    const file = formData.get('file');
+    let promotedKey: string | null = null;
+    try {
+      const projectId = (parsed.fields.projectId || '').trim();
+      const channelId = (parsed.fields.channelId || '').trim();
+      const rawDuration = parsed.fields.durationSec;
+      const file = parsed.getFile('file') || parsed.getFile();
 
-    if (!projectId || !channelId) {
-      return NextResponse.json({ error: 'پروژه و کانال چت الزامی است.' }, { status: 400 });
-    }
-    const access = requireProjectAccess(req, projectId, 'view_project', auth.db);
-    if ('errorStatus' in access) {
-      return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
-    }
+      if (!projectId || !channelId) {
+        return NextResponse.json({ error: 'پروژه و کانال چت الزامی است.' }, { status: 400 });
+      }
+      const access = requireProjectAccess(req, projectId, 'view_project', auth.db);
+      if ('errorStatus' in access) {
+        return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
 
-    if (!file || typeof file === 'string') {
-      return NextResponse.json(
-        { error: 'فایل صوتی واقعی برای ارسال پیام صوتی الزامی است.' },
-        { status: 400 }
-      );
-    }
-
-    const buf = Buffer.from(await file.arrayBuffer());
-    if (buf.length === 0) {
-      return NextResponse.json({ error: 'فایل صوتی خالی است.' }, { status: 400 });
-    }
-    if (buf.length > MAX_AUDIO_BYTES) {
-      return NextResponse.json(
-        { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
-        { status: 413 }
-      );
-    }
-
-    const rawExt = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || '';
-    const inferredExt =
-      rawExt && ALLOWED_AUDIO_EXTS[rawExt]
-        ? rawExt
-        : file.type.includes('ogg')
-          ? 'ogg'
-          : file.type.includes('mp4') || file.type.includes('m4a')
-            ? 'm4a'
-            : file.type.includes('mpeg') || file.type.includes('mp3')
-              ? 'mp3'
-              : file.type.includes('wav')
-                ? 'wav'
-                : 'webm';
-    if (!ALLOWED_AUDIO_EXTS[inferredExt]) {
-      return NextResponse.json(
-        { error: 'فرمت فایل صوتی پشتیبانی نمی‌شود. فرمت‌های مجاز: WebM، WAV، MP3، OGG، M4A.' },
-        { status: 400 }
-      );
-    }
-
-    const audioMimeType = ALLOWED_AUDIO_EXTS[inferredExt];
-    const audioFileId = saveUploadedBuffer(createUniqueStorageKey('voice', inferredExt), buf);
-
-    const msg = await mutateDatabase((db) => {
-      const ch = db.chatChannels.find(
+      const precheckChannel = auth.db.chatChannels.find(
         (c) =>
           c.id === channelId &&
           c.projectId === projectId &&
           c.participantIds.includes(access.user.id)
       );
-      if (!ch) return null;
-      const item: ChatMessage = {
-        id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        channelId,
-        projectId,
-        senderId: access.user.id,
-        kind: 'voice',
-        audioFileId,
-        audioMimeType,
-        audioDurationSec: durationSec,
-        createdAt: new Date().toISOString(),
-        analysisStatus: 'idle',
-      };
-      db.chatMessages.push(item);
-      return item;
-    });
+      if (!precheckChannel) {
+        return NextResponse.json({ error: 'دسترسی به کانال چت مجاز نیست.' }, { status: 403 });
+      }
 
-    if (!msg) return NextResponse.json({ error: 'دسترسی به کانال چت مجاز نیست.' }, { status: 403 });
-    return NextResponse.json({ message: msg }, { status: 201 });
+      if (!file) {
+        return NextResponse.json(
+          { error: 'فایل صوتی واقعی برای ارسال پیام صوتی الزامی است.' },
+          { status: 400 }
+        );
+      }
+      if (file.sizeBytes === 0) {
+        return NextResponse.json({ error: 'فایل صوتی خالی است.' }, { status: 400 });
+      }
+      if (file.sizeBytes > MAX_AUDIO_BYTES) {
+        return NextResponse.json(
+          { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
+          { status: 413 }
+        );
+      }
+
+      const rawExt = file.fileName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || '';
+      const inferredExt =
+        rawExt && ALLOWED_AUDIO_EXTS[rawExt]
+          ? rawExt
+          : file.mimeType.includes('ogg')
+            ? 'ogg'
+            : file.mimeType.includes('mp4') || file.mimeType.includes('m4a')
+              ? 'm4a'
+              : file.mimeType.includes('mpeg') || file.mimeType.includes('mp3')
+                ? 'mp3'
+                : file.mimeType.includes('wav')
+                  ? 'wav'
+                  : 'webm';
+      if (!ALLOWED_AUDIO_EXTS[inferredExt]) {
+        return NextResponse.json(
+          { error: 'فرمت فایل صوتی پشتیبانی نمی‌شود. فرمت‌های مجاز: WebM، WAV، MP3، OGG، M4A.' },
+          { status: 400 }
+        );
+      }
+
+      const audioMimeType = ALLOWED_AUDIO_EXTS[inferredExt];
+      // Inspect audio duration using bounded read (<= 2 MB) to keep memory minimal
+      let durationInspectBuf: Buffer | null = null;
+      if (file.sizeBytes <= 2 * 1024 * 1024) {
+        durationInspectBuf = fs.readFileSync(file.tempPath);
+      }
+      const durationSec = resolveMeetingDurationSec({
+        buffer: durationInspectBuf,
+        fileNameOrMime: `${file.fileName} ${audioMimeType}`,
+        clientDurationSec: rawDuration,
+      });
+
+      const audioFileId = promoteTempUploadToStorage(
+        file.tempPath,
+        createUniqueStorageKey('voice', inferredExt)
+      );
+      promotedKey = audioFileId;
+
+      const msg = await mutateDatabase((db) => {
+        const ch = db.chatChannels.find(
+          (c) =>
+            c.id === channelId &&
+            c.projectId === projectId &&
+            c.participantIds.includes(access.user.id)
+        );
+        if (!ch) return null;
+        const item: ChatMessage = {
+          id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          channelId,
+          projectId,
+          senderId: access.user.id,
+          kind: 'voice',
+          audioFileId,
+          audioMimeType,
+          audioDurationSec: durationSec,
+          createdAt: new Date().toISOString(),
+          analysisStatus: 'idle',
+        };
+        db.chatMessages.push(item);
+        return item;
+      });
+
+      if (!msg) {
+        if (promotedKey) deleteUploadedBuffer(promotedKey);
+        promotedKey = null;
+        return NextResponse.json({ error: 'دسترسی به کانال چت مجاز نیست.' }, { status: 403 });
+      }
+      promotedKey = null;
+      return NextResponse.json({ message: msg }, { status: 201 });
+    } catch (err) {
+      if (promotedKey) deleteUploadedBuffer(promotedKey);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'خطا در ذخیره پیام صوتی.' },
+        { status: 500 }
+      );
+    } finally {
+      parsed.cleanup();
+    }
   }
 
   const body = (await req.json().catch(() => ({}))) as {

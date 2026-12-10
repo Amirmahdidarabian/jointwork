@@ -12,10 +12,32 @@ export const DATA_DIR = path.resolve(process.cwd(), '.jointwork-data');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 const LOCK_PATH = path.join(DATA_DIR, 'db.lock');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+export const TEMP_UPLOADS_DIR = path.join(UPLOADS_DIR, '.tmp');
 
 export const CURRENT_SCHEMA_VERSION = 2;
 const LOCK_STALE_MS = 30_000;
 const LOCK_TIMEOUT_MS = 10_000;
+
+// Track locks held by the current process to prevent self-deadlock on nested calls
+const globalForLocks = globalThis as unknown as {
+  __jwHeldLocks?: Set<string>;
+  __jwDbQueue?: Promise<unknown>;
+};
+function getHeldLocks(): Set<string> {
+  if (!globalForLocks.__jwHeldLocks) {
+    globalForLocks.__jwHeldLocks = new Set<string>();
+  }
+  return globalForLocks.__jwHeldLocks;
+}
+
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(SLEEP_ARRAY, 0, 0, Math.max(1, ms));
+}
+
+function sleepAsyncMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function ensureStorageDirs(): void {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -44,6 +66,33 @@ export function saveUploadedBuffer(storageKey: string, buffer: Buffer): string {
   const tmpPath = `${resolved}.${process.pid}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmpPath, buffer);
   fs.renameSync(tmpPath, resolved);
+  return safeName;
+}
+
+/**
+ * Atomically promotes a streamed temporary upload file into the private uploads directory
+ * without reading the file back into memory.
+ */
+export function promoteTempUploadToStorage(tempPath: string, storageKey: string): string {
+  const safeName = path.basename(storageKey).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const resolved = resolveSafeUploadPath(safeName);
+  try {
+    fs.renameSync(tempPath, resolved);
+  } catch (err) {
+    // Handle cross-device rename gracefully if tempDir was on another mount
+    if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
+      const tmpDest = `${resolved}.${process.pid}.${crypto.randomUUID()}.tmp`;
+      fs.copyFileSync(tempPath, tmpDest);
+      fs.renameSync(tmpDest, resolved);
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        // Ignore
+      }
+    } else {
+      throw err;
+    }
+  }
   return safeName;
 }
 
@@ -83,60 +132,66 @@ export function deleteUploadedBuffer(storageKey: string | undefined | null): boo
   }
 }
 
-function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function tryAcquireLockOnce(lockPath: string): 'acquired' | 'busy' | 'retry_now' {
+  try {
+    const fd = fs.openSync(lockPath, 'wx', 0o600);
+    try {
+      fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return 'acquired';
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EEXIST') throw err;
+    try {
+      const st = fs.statSync(lockPath);
+      if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+        fs.unlinkSync(lockPath);
+        return 'retry_now';
+      }
+    } catch {
+      return 'retry_now';
+    }
+    return 'busy';
+  }
 }
 
 /**
- * Cross-process advisory lock using atomic exclusive file creation ('wx').
- * Prevents concurrent writes across multiple Node.js processes or workers.
+ * Synchronous cross-process advisory lock with re-entrancy guard (never deadlocks
+ * if the same process already holds this lock), bounded timeout, and stale-lock recovery.
  */
-export async function withFileLock<T>(
+export function withFileLockSync<T>(
   lockPath: string,
-  fn: () => T | Promise<T>,
+  fn: () => T,
   timeoutMs = LOCK_TIMEOUT_MS
-): Promise<T> {
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const deadline = Date.now() + timeoutMs;
-  let acquired = false;
-
-  while (!acquired) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
-      try {
-        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'EEXIST') throw err;
-
-      // Recover stale lock left behind by a crashed process
-      try {
-        const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          fs.unlinkSync(lockPath);
-          continue;
-        }
-      } catch {
-        // Lock disappeared between EEXIST and stat — retry immediately
-        continue;
-      }
-
-      if (Date.now() >= deadline) {
-        throw new Error('قفل هم‌زمانی پایگاه داده آزاد نشد؛ لطفاً مجدداً تلاش کنید.');
-      }
-      await sleepMs(15 + Math.floor(Math.random() * 25));
-    }
+): T {
+  const normalizedLock = path.resolve(lockPath);
+  const held = getHeldLocks();
+  if (held.has(normalizedLock)) {
+    return fn();
   }
 
+  fs.mkdirSync(path.dirname(normalizedLock), { recursive: true });
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    const status = tryAcquireLockOnce(normalizedLock);
+    if (status === 'acquired') break;
+    if (status === 'retry_now') continue;
+    if (Date.now() >= deadline) {
+      throw new Error('قفل هم‌زمانی فایل آزاد نشد؛ لطفاً مجدداً تلاش کنید.');
+    }
+    sleepSyncMs(10 + Math.floor(Math.random() * 20));
+  }
+
+  held.add(normalizedLock);
   try {
-    return await fn();
+    return fn();
   } finally {
+    held.delete(normalizedLock);
     try {
-      fs.unlinkSync(lockPath);
+      fs.unlinkSync(normalizedLock);
     } catch {
       // Ignore if already removed
     }
@@ -144,7 +199,48 @@ export async function withFileLock<T>(
 }
 
 /**
- * Migrates legacy database records cleanly in place:
+ * Asynchronous cross-process advisory lock with re-entrancy guard,
+ * bounded timeout, and stale-lock recovery.
+ */
+export async function withFileLock<T>(
+  lockPath: string,
+  fn: () => T | Promise<T>,
+  timeoutMs = LOCK_TIMEOUT_MS
+): Promise<T> {
+  const normalizedLock = path.resolve(lockPath);
+  const held = getHeldLocks();
+  if (held.has(normalizedLock)) {
+    return await fn();
+  }
+
+  fs.mkdirSync(path.dirname(normalizedLock), { recursive: true });
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    const status = tryAcquireLockOnce(normalizedLock);
+    if (status === 'acquired') break;
+    if (status === 'retry_now') continue;
+    if (Date.now() >= deadline) {
+      throw new Error('قفل هم‌زمانی پایگاه داده آزاد نشد؛ لطفاً مجدداً تلاش کنید.');
+    }
+    await sleepAsyncMs(15 + Math.floor(Math.random() * 25));
+  }
+
+  held.add(normalizedLock);
+  try {
+    return await fn();
+  } finally {
+    held.delete(normalizedLock);
+    try {
+      fs.unlinkSync(normalizedLock);
+    } catch {
+      // Ignore if already removed
+    }
+  }
+}
+
+/**
+ * Idempotent migration for legacy database records:
  * 1) Resets erroneously granted legacy isFinanceReviewer flags (schemaVersion < 2)
  *    and ensures the initial workspace owner has isSystemAdmin: true.
  * 2) Repairs legacy meetings whose durationSec was stuck at fallback 120s
@@ -159,11 +255,9 @@ export function migrateDatabaseState(
   const prevVersion = typeof db.schemaVersion === 'number' ? db.schemaVersion : 1;
 
   if (prevVersion < CURRENT_SCHEMA_VERSION) {
-    // Ensure initial workspace user is flagged as system admin if none exists yet
     if (db.users.length > 0 && !db.users.some((u) => u.isSystemAdmin === true)) {
       db.users[0].isSystemAdmin = true;
     }
-    // Revoke legacy auto-granted isFinanceReviewer flags from accounts registered under v1
     for (const user of db.users) {
       if (user.isFinanceReviewer) {
         user.isFinanceReviewer = false;
@@ -173,7 +267,6 @@ export function migrateDatabaseState(
     migrated = true;
   }
 
-  // Repair legacy meetings with stale fallback duration (120s) or missing duration from real audio on disk
   for (const meeting of db.meetings) {
     if (!meeting.audioFileId) continue;
     const shouldInspectAudio =
@@ -198,7 +291,6 @@ export function migrateDatabaseState(
     }
   }
 
-  // Recompute stale BIM mapping unit conflicts using canonical unit equivalence (e.g., m2 === مترمربع)
   if (db.bimMappings.length > 0 && db.rateCatalogs.length > 0) {
     const rateById = new Map<string, string>();
     for (const catalog of db.rateCatalogs) {
@@ -259,20 +351,15 @@ function hydrateMissingCollections(
   return { state: hydrated, migrated };
 }
 
-/**
- * Reads database safely from disk.
- * Only creates a fresh empty database when the file genuinely does not exist (ENOENT).
- * If an existing db.json is corrupt or temporarily unreadable, preserves it (saving a backup copy)
- * and throws instead of silently wiping production data.
- */
-export function readDatabaseFromFile(dbPath: string, uploadsDir?: string): DatabaseState {
-  const effectiveUploadsDir = uploadsDir ?? path.join(path.dirname(dbPath), 'uploads');
-  if (!fs.existsSync(dbPath)) {
-    const clean = createCleanProductionDatabase();
-    clean.schemaVersion = CURRENT_SCHEMA_VERSION;
-    writeDatabaseAtomicToPath(clean, dbPath);
-    return clean;
+function getLockPathForDb(dbPath: string): string {
+  const resolved = path.resolve(dbPath);
+  if (resolved === path.resolve(DB_PATH)) {
+    return LOCK_PATH;
   }
+  return `${resolved}.lock`;
+}
+
+function parseDatabaseFileOrBackup(dbPath: string): Partial<DatabaseState> {
   let raw: string;
   try {
     raw = fs.readFileSync(dbPath, 'utf8');
@@ -288,15 +375,7 @@ export function readDatabaseFromFile(dbPath: string, uploadsDir?: string): Datab
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('ساختار JSON پایگاه داده نامعتبر است.');
     }
-    const { state, migrated } = hydrateMissingCollections(parsed, effectiveUploadsDir);
-    if (migrated) {
-      try {
-        writeDatabaseAtomicToPath(state, dbPath);
-      } catch {
-        // Non-fatal if read-only; migrated in-memory state is still returned
-      }
-    }
-    return state;
+    return parsed;
   } catch (err) {
     try {
       const backupPath = `${dbPath}.corrupt-${Date.now()}.bak`;
@@ -312,6 +391,56 @@ export function readDatabaseFromFile(dbPath: string, uploadsDir?: string): Datab
       }`
     );
   }
+}
+
+/**
+ * Reads database safely from disk.
+ * Coordinates initial creation and schema migration under the exact same cross-process lock
+ * used by mutateDatabase, re-reading inside the lock so concurrent writers are never overwritten.
+ * Corrupt db.json files are backed up and never overwritten.
+ */
+export function readDatabaseFromFile(dbPath: string, uploadsDir?: string): DatabaseState {
+  const effectiveUploadsDir = uploadsDir ?? path.join(path.dirname(dbPath), 'uploads');
+  const lockPath = getLockPathForDb(dbPath);
+
+  if (!fs.existsSync(dbPath)) {
+    return withFileLockSync(lockPath, () => {
+      if (fs.existsSync(dbPath)) {
+        const parsedExisting = parseDatabaseFileOrBackup(dbPath);
+        const { state: existingState, migrated } = hydrateMissingCollections(
+          parsedExisting,
+          effectiveUploadsDir
+        );
+        if (migrated) {
+          writeDatabaseAtomicToPath(existingState, dbPath);
+        }
+        return existingState;
+      }
+      const clean = createCleanProductionDatabase();
+      clean.schemaVersion = CURRENT_SCHEMA_VERSION;
+      writeDatabaseAtomicToPath(clean, dbPath);
+      return clean;
+    });
+  }
+
+  const parsed = parseDatabaseFileOrBackup(dbPath);
+  const { state, migrated } = hydrateMissingCollections(parsed, effectiveUploadsDir);
+  if (!migrated) {
+    return state;
+  }
+
+  // Acquire the cross-process lock, re-read the latest committed DB, and apply idempotent migration
+  return withFileLockSync(lockPath, () => {
+    const freshParsed = parseDatabaseFileOrBackup(dbPath);
+    const { state: freshState, migrated: stillMigrated } = hydrateMissingCollections(
+      freshParsed,
+      effectiveUploadsDir
+    );
+    if (stillMigrated) {
+      writeDatabaseAtomicToPath(freshState, dbPath);
+    }
+    return freshState;
+  });
 }
 
 export function readDatabase(): DatabaseState {
@@ -331,11 +460,26 @@ function writeDatabaseAtomic(state: DatabaseState): void {
   writeDatabaseAtomicToPath(state, DB_PATH);
 }
 
-// In-process mutex queue + cross-process advisory file lock to serialize concurrent writes atomically
-const globalForMutex = globalThis as unknown as { __jwDbQueue?: Promise<unknown> };
+/**
+ * Mutates an arbitrary database path atomically under the same cross-process lock
+ * used by readDatabaseFromFile (also used by cross-process concurrency tests).
+ */
+export function mutateDatabaseAtPath<T>(
+  dbPath: string,
+  fn: (db: DatabaseState) => T | Promise<T>,
+  uploadsDir?: string
+): Promise<T> {
+  const lockPath = getLockPathForDb(dbPath);
+  return withFileLock(lockPath, async () => {
+    const db = readDatabaseFromFile(dbPath, uploadsDir);
+    const result = await fn(db);
+    writeDatabaseAtomicToPath(db, dbPath);
+    return result;
+  });
+}
 
 export function mutateDatabase<T>(fn: (db: DatabaseState) => T | Promise<T>): Promise<T> {
-  const prev = globalForMutex.__jwDbQueue ?? Promise.resolve();
+  const prev = globalForLocks.__jwDbQueue ?? Promise.resolve();
   const next = prev.then(async () => {
     ensureStorageDirs();
     return withFileLock(LOCK_PATH, async () => {
@@ -345,6 +489,6 @@ export function mutateDatabase<T>(fn: (db: DatabaseState) => T | Promise<T>): Pr
       return result;
     });
   });
-  globalForMutex.__jwDbQueue = next.catch(() => undefined);
+  globalForLocks.__jwDbQueue = next.catch(() => undefined);
   return next;
 }

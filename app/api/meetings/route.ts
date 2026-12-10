@@ -1,7 +1,14 @@
+import fs from 'node:fs';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
-import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import {
+  createUniqueStorageKey,
+  deleteUploadedBuffer,
+  mutateDatabase,
+  promoteTempUploadToStorage,
+} from '@/lib/db';
 import { resolveMeetingDurationSec } from '@/lib/audioDuration';
+import { MultipartUploadError, parseMultipartStream } from '@/lib/multipartStream';
 import { renameSpeakerGroup, overrideSingleSegmentSpeaker } from '@/lib/speakers';
 import type { MeetingRecord, MeetingSourceType } from '@/lib/types';
 
@@ -15,91 +22,102 @@ export async function POST(req: NextRequest) {
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
-    const contentLength = Number(req.headers.get('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_MEETING_AUDIO_BYTES + 2 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
-        { status: 413 }
-      );
-    }
 
-    const formData = await req.formData();
-    const projectId = String(formData.get('projectId') || '');
-    const title = String(formData.get('title') || '').trim();
-    const sourceType = (String(formData.get('sourceType') || 'uploaded_audio') as MeetingSourceType);
-    const clientDurationRaw = formData.get('durationSec');
-    const file = formData.get('file');
-
-    if (!projectId || !title) {
-      return NextResponse.json({ error: 'پروژه و عنوان جلسه الزامی است.' }, { status: 400 });
-    }
-    const access = requireProjectAccess(req, projectId, 'access_meetings', auth.db);
-    if ('errorStatus' in access) {
-      return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
-    }
-
-    let audioFileId = 'aud_sample_1.wav';
-    let audioFileName = `${title.slice(0, 24)}.wav`;
-    let audioMimeType = 'audio/wav';
-    let uploadedBuf: Buffer | null = null;
-
-    if (file && typeof file !== 'string') {
-      const arrayBuf = await file.arrayBuffer();
-      const buf = Buffer.from(arrayBuf);
-      if (buf.length > MAX_MEETING_AUDIO_BYTES) {
-        return NextResponse.json(
-          { error: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.' },
-          { status: 413 }
-        );
-      }
-      uploadedBuf = buf;
-      const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'webm';
-      const storageKey = saveUploadedBuffer(createUniqueStorageKey('aud', ext), buf);
-      audioFileId = storageKey;
-      audioFileName = file.name || storageKey;
-      audioMimeType = file.type || 'audio/webm';
-    }
-
-    const durationSec = resolveMeetingDurationSec({
-      buffer: uploadedBuf,
-      fileNameOrMime: `${audioFileName} ${audioMimeType}`,
-      clientDurationSec: clientDurationRaw,
-    });
-
-    const meeting = await mutateDatabase((db) => {
-      const now = new Date().toISOString();
-      const rec: MeetingRecord = {
-        id: `mtg_${Date.now()}`,
-        projectId,
-        title,
-        sourceType,
-        status: 'uploaded',
-        recordedAt: now,
-        durationSec,
-        uploadedBy: access.user.id,
-        audioFileId,
-        audioFileName,
-        audioMimeType,
-        speakerMap: {},
-        transcriptSegments: [],
-      };
-      db.meetings.unshift(rec);
-      db.activityEvents.unshift({
-        id: `act_${Date.now()}_aud`,
-        projectId,
-        userId: access.user.id,
-        category: 'upload',
-        actionLabel: `بارگذاری صوت جلسه «${title}»`,
-        outcome: 'success',
-        source: 'server_observed',
-        verificationStatus: 'verified',
-        detail: `فایل صوتی ${audioFileName} با موفقیت ذخیره شد.`,
-        createdAt: now,
+    let parsed: Awaited<ReturnType<typeof parseMultipartStream>>;
+    try {
+      parsed = await parseMultipartStream(req, {
+        maxFileBytes: MAX_MEETING_AUDIO_BYTES,
+        limitExceededMessage: 'حجم فایل صوتی نباید بیشتر از ۲۵ مگابایت باشد.',
       });
-      return rec;
-    });
+    } catch (err) {
+      if (err instanceof MultipartUploadError) {
+        return NextResponse.json({ error: err.message }, { status: err.httpStatus });
+      }
+      return NextResponse.json({ error: 'خطا در دریافت فایل صوتی جلسه.' }, { status: 400 });
+    }
 
-    return NextResponse.json({ meeting }, { status: 201 });
+    let promotedKey: string | null = null;
+    try {
+      const projectId = (parsed.fields.projectId || '').trim();
+      const title = (parsed.fields.title || '').trim();
+      const sourceType = (parsed.fields.sourceType || 'uploaded_audio') as MeetingSourceType;
+      const clientDurationRaw = parsed.fields.durationSec;
+      const file = parsed.getFile('file') || parsed.getFile();
+
+      if (!projectId || !title) {
+        return NextResponse.json({ error: 'پروژه و عنوان جلسه الزامی است.' }, { status: 400 });
+      }
+      const access = requireProjectAccess(req, projectId, 'access_meetings', auth.db);
+      if ('errorStatus' in access) {
+        return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
+
+      let audioFileId = 'aud_sample_1.wav';
+      let audioFileName = `${title.slice(0, 24)}.wav`;
+      let audioMimeType = 'audio/wav';
+      let uploadedBuf: Buffer | null = null;
+
+      if (file) {
+        // Bounded temp file on disk (<= 25 MB) is inspected for exact duration, then promoted atomically
+        uploadedBuf = fs.readFileSync(file.tempPath);
+        const ext = file.fileName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'webm';
+        const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('aud', ext));
+        promotedKey = storageKey;
+        audioFileId = storageKey;
+        audioFileName = file.fileName || storageKey;
+        audioMimeType = file.mimeType || 'audio/webm';
+      }
+
+      const durationSec = resolveMeetingDurationSec({
+        buffer: uploadedBuf,
+        fileNameOrMime: `${audioFileName} ${audioMimeType}`,
+        clientDurationSec: clientDurationRaw,
+      });
+
+      const meeting = await mutateDatabase((db) => {
+        const now = new Date().toISOString();
+        const rec: MeetingRecord = {
+          id: `mtg_${Date.now()}`,
+          projectId,
+          title,
+          sourceType,
+          status: 'uploaded',
+          recordedAt: now,
+          durationSec,
+          uploadedBy: access.user.id,
+          audioFileId,
+          audioFileName,
+          audioMimeType,
+          speakerMap: {},
+          transcriptSegments: [],
+        };
+        db.meetings.unshift(rec);
+        db.activityEvents.unshift({
+          id: `act_${Date.now()}_aud`,
+          projectId,
+          userId: access.user.id,
+          category: 'upload',
+          actionLabel: `بارگذاری صوت جلسه «${title}»`,
+          outcome: 'success',
+          source: 'server_observed',
+          verificationStatus: 'verified',
+          detail: `فایل صوتی ${audioFileName} با موفقیت ذخیره شد.`,
+          createdAt: now,
+        });
+        return rec;
+      });
+
+      promotedKey = null;
+      return NextResponse.json({ meeting }, { status: 201 });
+    } catch (err) {
+      if (promotedKey) deleteUploadedBuffer(promotedKey);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی جلسه.' },
+        { status: 500 }
+      );
+    } finally {
+      parsed.cleanup();
+    }
   }
 
   const body = (await req.json().catch(() => ({}))) as {

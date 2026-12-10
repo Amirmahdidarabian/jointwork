@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
-import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import {
+  createUniqueStorageKey,
+  deleteUploadedBuffer,
+  mutateDatabase,
+  promoteTempUploadToStorage,
+} from '@/lib/db';
+import { MultipartUploadError, parseMultipartStream } from '@/lib/multipartStream';
 import type { ProjectFile } from '@/lib/types';
 
 const MAX_GENERAL_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -67,133 +73,153 @@ export async function POST(req: NextRequest) {
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
-    const contentLength = Number(req.headers.get('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_BIM_FILE_BYTES + 2 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'حجم فایل ارسالی از سقف مجاز (۱۰۰ مگابایت) بیشتر است.' },
-        { status: 413 }
-      );
-    }
 
-    const formData = await req.formData();
-    const projectId = String(formData.get('projectId') || '');
-    const folderId = String(formData.get('folderId') || '');
-    const existingFileId = String(formData.get('existingFileId') || '');
-    const note = String(formData.get('note') || '').trim();
-    const file = formData.get('file');
-
-    if (!projectId || !file || typeof file === 'string') {
-      return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
-    }
-
-    const access = requireProjectAccess(req, projectId, 'manage_files', auth.db);
-    if ('errorStatus' in access) {
-      return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
-    }
-
-    const buf = Buffer.from(await file.arrayBuffer());
-    const fileType = detectFileType(file.name);
-    const maxAllowed = fileType === 'IFC' || fileType === '3D' ? MAX_BIM_FILE_BYTES : MAX_GENERAL_FILE_BYTES;
-    if (buf.length > maxAllowed) {
-      return NextResponse.json(
-        {
-          error:
-            fileType === 'IFC' || fileType === '3D'
-              ? 'حجم فایل مدل سه‌بعدی/IFC نباید بیشتر از ۱۰۰ مگابایت باشد.'
-              : 'حجم فایل اسناد عمومی نباید بیشتر از ۵۰ مگابایت باشد.',
+    let parsed: Awaited<ReturnType<typeof parseMultipartStream>>;
+    try {
+      parsed = await parseMultipartStream(req, {
+        maxFileBytes: MAX_BIM_FILE_BYTES,
+        maxFileBytesForPart: ({ fileName }) => {
+          const ft = detectFileType(fileName);
+          if (ft === 'IFC' || ft === '3D') {
+            return {
+              maxBytes: MAX_BIM_FILE_BYTES,
+              errorMessage: 'حجم فایل مدل سه‌بعدی/IFC نباید بیشتر از ۱۰۰ مگابایت باشد.',
+            };
+          }
+          return {
+            maxBytes: MAX_GENERAL_FILE_BYTES,
+            errorMessage: 'حجم فایل اسناد عمومی نباید بیشتر از ۵۰ مگابایت باشد.',
+          };
         },
-        { status: 413 }
-      );
+      });
+    } catch (err) {
+      if (err instanceof MultipartUploadError) {
+        return NextResponse.json({ error: err.message }, { status: err.httpStatus });
+      }
+      return NextResponse.json({ error: 'خطا در دریافت فایل بارگذاری‌شده.' }, { status: 400 });
     }
 
-    const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
-    const safeMimeType = deriveSafeMimeFromFileName(file.name);
-    const storageKey = saveUploadedBuffer(createUniqueStorageKey('doc', ext), buf);
+    let promotedKey: string | null = null;
+    try {
+      const projectId = (parsed.fields.projectId || '').trim();
+      const folderId = (parsed.fields.folderId || '').trim();
+      const existingFileId = (parsed.fields.existingFileId || '').trim();
+      const note = (parsed.fields.note || '').trim();
+      const file = parsed.getFile('file') || parsed.getFile();
 
-    const outcome = await mutateDatabase((db) => {
-      const now = new Date().toISOString();
-      if (folderId && !db.folders.some((f) => f.id === folderId && f.projectId === projectId)) {
-        return { error: 'پوشه انتخاب‌شده متعلق به این پروژه نیست.', status: 400 as const };
+      if (!projectId || !file) {
+        return NextResponse.json({ error: 'پروژه و فایل بارگذاری الزامی است.' }, { status: 400 });
       }
-      const targetFolderId =
-        folderId || db.folders.find((f) => f.projectId === projectId)?.id || '';
 
-      let projFile = existingFileId
-        ? db.files.find((f) => f.id === existingFileId && f.projectId === projectId)
-        : undefined;
+      const access = requireProjectAccess(req, projectId, 'manage_files', auth.db);
+      if ('errorStatus' in access) {
+        return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
+      }
 
-      if (projFile) {
-        const nextVer = projFile.currentVersion + 1;
-        projFile.currentVersion = nextVer;
-        projFile.updatedAt = now;
-        projFile.versions.unshift({
-          version: nextVer,
-          fileName: file.name,
-          sizeBytes: buf.length,
-          mimeType: safeMimeType,
-          storageKey,
-          uploadedBy: access.user.id,
-          uploadedAt: now,
-          note: note || `نسخه ${nextVer}`,
-        });
-      } else {
-        projFile = {
-          id: `fil_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      const fileType = detectFileType(file.fileName);
+      const ext = file.fileName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
+      const safeMimeType = deriveSafeMimeFromFileName(file.fileName);
+
+      // Promote streamed temp file atomically to private uploads directory (zero full-file RAM copy)
+      const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('doc', ext));
+      promotedKey = storageKey;
+
+      const outcome = await mutateDatabase((db) => {
+        const now = new Date().toISOString();
+        if (folderId && !db.folders.some((f) => f.id === folderId && f.projectId === projectId)) {
+          return { error: 'پوشه انتخاب‌شده متعلق به این پروژه نیست.', status: 400 as const };
+        }
+        const targetFolderId =
+          folderId || db.folders.find((f) => f.projectId === projectId)?.id || '';
+
+        let projFile = existingFileId
+          ? db.files.find((f) => f.id === existingFileId && f.projectId === projectId)
+          : undefined;
+
+        if (projFile) {
+          const nextVer = projFile.currentVersion + 1;
+          projFile.currentVersion = nextVer;
+          projFile.updatedAt = now;
+          projFile.versions.unshift({
+            version: nextVer,
+            fileName: file.fileName,
+            sizeBytes: file.sizeBytes,
+            mimeType: safeMimeType,
+            storageKey,
+            uploadedBy: access.user.id,
+            uploadedAt: now,
+            note: note || `نسخه ${nextVer}`,
+          });
+        } else {
+          projFile = {
+            id: `fil_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            projectId,
+            folderId: targetFolderId,
+            name: file.fileName,
+            fileType,
+            currentVersion: 1,
+            updatedAt: now,
+            versions: [
+              {
+                version: 1,
+                fileName: file.fileName,
+                sizeBytes: file.sizeBytes,
+                mimeType: safeMimeType,
+                storageKey,
+                uploadedBy: access.user.id,
+                uploadedAt: now,
+                note: note || 'نسخه اولیه',
+              },
+            ],
+          };
+          db.files.unshift(projFile);
+        }
+
+        db.auditEvents.unshift({
+          id: `aud_${Date.now()}_fil`,
           projectId,
-          folderId: targetFolderId,
-          name: file.name,
-          fileType,
-          currentVersion: 1,
-          updatedAt: now,
-          versions: [
-            {
-              version: 1,
-              fileName: file.name,
-              sizeBytes: buf.length,
-              mimeType: safeMimeType,
-              storageKey,
-              uploadedBy: access.user.id,
-              uploadedAt: now,
-              note: note || 'نسخه اولیه',
-            },
-          ],
-        };
-        db.files.unshift(projFile);
+          actorId: access.user.id,
+          actorLabel: access.user.fullName,
+          eventType: 'file_uploaded',
+          title: 'بارگذاری سند جدید پروژه',
+          referenceLabel: `${projFile.name} (نسخه ${projFile.currentVersion})`,
+          createdAt: now,
+        });
+
+        db.activityEvents.unshift({
+          id: `act_${Date.now()}_fil`,
+          projectId,
+          userId: access.user.id,
+          category: 'upload',
+          actionLabel: `بارگذاری فایل «${projFile.name}»`,
+          outcome: 'success',
+          source: 'server_observed',
+          verificationStatus: 'verified',
+          referenceType: 'file',
+          referenceId: projFile.id,
+          detail: `نسخه ${projFile.currentVersion} با موفقیت در مخزن خصوصی پروژه ذخیره شد.`,
+          createdAt: now,
+        });
+
+        return { file: projFile };
+      });
+
+      if ('error' in outcome) {
+        deleteUploadedBuffer(storageKey);
+        promotedKey = null;
+        return NextResponse.json({ error: outcome.error }, { status: outcome.status });
       }
-
-      db.auditEvents.unshift({
-        id: `aud_${Date.now()}_fil`,
-        projectId,
-        actorId: access.user.id,
-        actorLabel: access.user.fullName,
-        eventType: 'file_uploaded',
-        title: 'بارگذاری سند جدید پروژه',
-        referenceLabel: `${projFile.name} (نسخه ${projFile.currentVersion})`,
-        createdAt: now,
-      });
-
-      db.activityEvents.unshift({
-        id: `act_${Date.now()}_fil`,
-        projectId,
-        userId: access.user.id,
-        category: 'upload',
-        actionLabel: `بارگذاری فایل «${projFile.name}»`,
-        outcome: 'success',
-        source: 'server_observed',
-        verificationStatus: 'verified',
-        referenceType: 'file',
-        referenceId: projFile.id,
-        detail: `نسخه ${projFile.currentVersion} با موفقیت در مخزن خصوصی پروژه ذخیره شد.`,
-        createdAt: now,
-      });
-
-      return { file: projFile };
-    });
-
-    if ('error' in outcome) {
-      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+      promotedKey = null;
+      return NextResponse.json({ file: outcome.file }, { status: 201 });
+    } catch (err) {
+      if (promotedKey) deleteUploadedBuffer(promotedKey);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی فایل.' },
+        { status: 500 }
+      );
+    } finally {
+      parsed.cleanup();
     }
-    return NextResponse.json({ file: outcome.file }, { status: 201 });
   }
 
   // Create folder action via JSON

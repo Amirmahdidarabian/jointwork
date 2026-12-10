@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { NextRequest } from 'next/server';
-import { DATA_DIR, readDatabase } from './db';
+import { DATA_DIR, readDatabase, withFileLockSync } from './db';
 import type { DatabaseState, PermissionKey, User } from './types';
 import { hasProjectPermission } from './rbac';
 
@@ -185,30 +185,34 @@ export function checkAuthRateLimit(
 ): { allowed: boolean; retryAfterSec: number } {
   const storePath = options?.storePath ?? RATE_LIMIT_FILE;
   const now = options?.nowMs ?? Date.now();
-  const store = readRateLimitStore(storePath);
+  const lockPath = `${storePath}.lock`;
 
-  // Prune expired buckets to keep the file compact
-  for (const [k, v] of Object.entries(store)) {
-    if (!v || typeof v.resetAt !== 'number' || v.resetAt <= now) {
-      delete store[k];
+  return withFileLockSync(lockPath, () => {
+    const store = readRateLimitStore(storePath);
+
+    // Prune expired buckets to keep the file compact
+    for (const [k, v] of Object.entries(store)) {
+      if (!v || typeof v.resetAt !== 'number' || v.resetAt <= now) {
+        delete store[k];
+      }
     }
-  }
 
-  const entry = store[key];
-  if (!entry || entry.resetAt <= now) {
-    store[key] = { count: 1, resetAt: now + RATE_WINDOW_MS };
+    const entry = store[key];
+    if (!entry || entry.resetAt <= now) {
+      store[key] = { count: 1, resetAt: now + RATE_WINDOW_MS };
+      writeRateLimitStoreAtomic(storePath, store);
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (entry.count >= RATE_MAX_ATTEMPTS) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+      };
+    }
+    entry.count += 1;
     writeRateLimitStoreAtomic(storePath, store);
     return { allowed: true, retryAfterSec: 0 };
-  }
-  if (entry.count >= RATE_MAX_ATTEMPTS) {
-    return {
-      allowed: false,
-      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
-    };
-  }
-  entry.count += 1;
-  writeRateLimitStoreAtomic(storePath, store);
-  return { allowed: true, retryAfterSec: 0 };
+  });
 }
 
 export function getClientRateKey(req: NextRequest, scope: string, identifier = ''): string {

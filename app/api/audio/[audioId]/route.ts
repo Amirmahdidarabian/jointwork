@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { openUploadedFileStream, readDatabase } from '@/lib/db';
+import { parseByteRangeHeader } from '@/lib/httpRange';
 import { hasProjectPermission } from '@/lib/rbac';
 
 const ALLOWED_AUDIO_MIMES = new Set([
@@ -75,36 +76,37 @@ export async function GET(
   }
   const totalSize = fullProbe.size;
 
-  if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+  const parsedRange = parseByteRangeHeader(rangeHeader, totalSize);
+  if (parsedRange.ok === false) {
     fullProbe.stream.destroy();
-    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-    if (!match) {
-      return new NextResponse(null, {
-        status: 416,
-        headers: { 'Content-Range': `bytes */${totalSize}` },
-      });
-    }
-    const start = match[1] ? Number.parseInt(match[1], 10) : 0;
-    const end = match[2] ? Math.min(totalSize - 1, Number.parseInt(match[2], 10)) : totalSize - 1;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalSize) {
-      return new NextResponse(null, {
-        status: 416,
-        headers: { 'Content-Range': `bytes */${totalSize}` },
-      });
-    }
-    const ranged = openUploadedFileStream(audioId, { start, end });
+    return new NextResponse(null, {
+      status: 416,
+      headers: {
+        'Content-Range': parsedRange.contentRange,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, no-store, no-transform',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
+  if (parsedRange.ok === true) {
+    fullProbe.stream.destroy();
+    const ranged = openUploadedFileStream(audioId, {
+      start: parsedRange.start,
+      end: parsedRange.end,
+    });
     if (!ranged) {
       return NextResponse.json({ error: 'محتوای صوتی در دسترس نیست.' }, { status: 404 });
     }
-    const chunkLen = end - start + 1;
     return new NextResponse(Readable.toWeb(ranged.stream) as ReadableStream<Uint8Array>, {
       status: 206,
       headers: {
         'Content-Type': mime,
-        'Content-Length': String(chunkLen),
-        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Content-Length': String(parsedRange.length),
+        'Content-Range': parsedRange.contentRange,
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'private, no-store',
+        'Cache-Control': 'private, no-store, no-transform',
         'X-Content-Type-Options': 'nosniff',
       },
     });
@@ -116,7 +118,7 @@ export async function GET(
       'Content-Type': mime,
       'Content-Length': String(totalSize),
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'private, no-store',
+      'Cache-Control': 'private, no-store, no-transform',
       'X-Content-Type-Options': 'nosniff',
     },
   });

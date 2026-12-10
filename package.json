@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "tsx --test lib/auth.test.ts lib/bimDomain.test.ts lib/constructionRag.test.ts lib/jointwork.test.ts lib/ollama.test.ts lib/security.test.ts",
+    "test": "tsx --test lib/auth.test.ts lib/auditFixes.test.ts lib/bimDomain.test.ts lib/constructionRag.test.ts lib/jointwork.test.ts lib/ollama.test.ts lib/security.test.ts",
     "clean": "next clean"
   },
   "dependencies": {
@@ -19,12 +19,18 @@
     "lucide-react": "^0.553.0",
     "motion": "^12.23.24",
     "next": "^15.4.9",
-    "postcss": "^8.5.6",
+    "postcss": "^8.5.34",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
     "tailwind-merge": "^3.3.1",
     "three": "^0.187.0",
     "web-ifc": "^0.0.81"
+  },
+  "overrides": {
+    "postcss": "^8.5.34",
+    "@modelcontextprotocol/sdk": {
+      "zod": "^4.6.7"
+    }
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.1.11",

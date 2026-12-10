@@ -13,7 +13,12 @@ import {
   getDefaultAiSettings,
   sanitizeAppearancePreferences,
 } from '@/lib/ollama';
-import type { ProjectRole, ScheduleConflict } from '@/lib/types';
+import {
+  compareChatMessages,
+  DEFAULT_CHAT_PAGE_LIMIT,
+  sliceChatChannelMessages,
+} from '@/lib/chatPagination';
+import type { ChatMessage, ProjectRole, ScheduleConflict } from '@/lib/types';
 
 export async function GET(req: NextRequest) {
   const auth = requireAuth(req);
@@ -144,14 +149,23 @@ export async function GET(req: NextRequest) {
     phases: db.phases.filter((ph) => projectIds.has(ph.projectId)),
     tasks: db.tasks.filter((t) => projectIds.has(t.projectId)),
     meetings: db.meetings.filter((m) => meetingProjectIds.has(m.projectId)),
-    chatChannels: db.chatChannels.filter(
-      (c) => projectIds.has(c.projectId) && c.participantIds.includes(user.id)
-    ),
-    chatMessages: db.chatMessages.filter((m) => {
-      if (!projectIds.has(m.projectId)) return false;
-      const ch = db.chatChannels.find((c) => c.id === m.channelId);
-      return Boolean(ch && ch.participantIds.includes(user.id));
-    }),
+    ...(() => {
+      const chatChannels = db.chatChannels.filter(
+        (c) => projectIds.has(c.projectId) && c.participantIds.includes(user.id)
+      );
+      const chatMessages: ChatMessage[] = [];
+      const chatHasMoreByChannel: Record<string, boolean> = {};
+      for (const ch of chatChannels) {
+        const chMsgs = db.chatMessages.filter(
+          (m) => m.channelId === ch.id && m.projectId === ch.projectId
+        );
+        const slice = sliceChatChannelMessages(chMsgs, { limit: DEFAULT_CHAT_PAGE_LIMIT });
+        chatMessages.push(...slice.messages);
+        chatHasMoreByChannel[ch.id] = slice.hasMoreOlder;
+      }
+      chatMessages.sort(compareChatMessages);
+      return { chatChannels, chatMessages, chatHasMoreByChannel };
+    })(),
     reports: db.reports.filter((r) => projectIds.has(r.projectId)),
     decisions: db.decisions.filter((d) => projectIds.has(d.projectId)),
     folders: db.folders.filter((f) => projectIds.has(f.projectId)),

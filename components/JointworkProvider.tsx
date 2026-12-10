@@ -39,6 +39,12 @@ import type {
   UserAppearancePreferences,
 } from '@/lib/types';
 import type { EmployeePerformanceSummary } from '@/lib/recommendations';
+import {
+  compareChatMessages,
+  DEFAULT_CHAT_PAGE_LIMIT,
+  encodeChatCursor,
+  mergeChatMessages,
+} from '@/lib/chatPagination';
 
 export type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated';
 
@@ -67,6 +73,7 @@ export interface JointworkState {
   meetings: MeetingRecord[];
   chatChannels: ChatChannel[];
   chatMessages: ChatMessage[];
+  chatHasMoreByChannel?: Record<string, boolean>;
   reports: Report[];
   decisions: DecisionItem[];
   folders: ProjectFolder[];
@@ -120,7 +127,8 @@ interface JointworkContextValue {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  refreshChat: () => Promise<void>;
+  refreshChat: (channelId?: string) => Promise<void>;
+  loadOlderChatMessages: (channelId: string) => Promise<number>;
   refreshNotifications: () => Promise<void>;
   login: (payload: LoginPayload) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<void>;
@@ -147,6 +155,10 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
 
   // Hold server-verified Bearer token strictly in React memory (never localStorage)
   const tokenRef = useRef<string | null>(null);
+  const stateRef = useRef<JointworkState | null>(null);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   const showToast = useCallback(
     (message: string, tone: 'success' | 'error' | 'info' = 'success') => {
@@ -222,34 +234,121 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     }
   }, [fetchWorkspaceState]);
 
-  const refreshChat = useCallback(async () => {
-    if (!tokenRef.current) return;
-    try {
-      const res = await apiFetch('/api/chat');
+  const refreshChat = useCallback(
+    async (channelId?: string) => {
+      if (!tokenRef.current) return;
+      try {
+        const currentMessages = stateRef.current?.chatMessages ?? [];
+        const scopedMessages = channelId
+          ? currentMessages.filter((m) => m.channelId === channelId)
+          : currentMessages;
+        const sortedScoped = [...scopedMessages].sort(compareChatMessages);
+        const newestMsg = sortedScoped.length > 0 ? sortedScoped[sortedScoped.length - 1] : null;
+
+        const params = new URLSearchParams();
+        if (channelId) params.set('channelId', channelId);
+        if (newestMsg) {
+          params.set('after', encodeChatCursor(newestMsg));
+          params.set('limit', '100');
+        } else {
+          params.set('limit', String(DEFAULT_CHAT_PAGE_LIMIT));
+        }
+
+        const res = await apiFetch(`/api/chat?${params.toString()}`);
+        if (res.status === 401) {
+          tokenRef.current = null;
+          setAuthStatus('unauthenticated');
+          setState(null);
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          chatChannels?: ChatChannel[];
+          chatMessages?: ChatMessage[];
+          hasMoreByChannel?: Record<string, boolean>;
+        };
+        const incoming = Array.isArray(data.chatMessages) ? data.chatMessages : [];
+
+        setState((prev) => {
+          if (!prev) return prev;
+          const nextChannels = Array.isArray(data.chatChannels)
+            ? data.chatChannels
+            : prev.chatChannels;
+          const nextMessages =
+            incoming.length > 0 ? mergeChatMessages(prev.chatMessages, incoming) : prev.chatMessages;
+          const nextHasMore =
+            !newestMsg && data.hasMoreByChannel
+              ? { ...(prev.chatHasMoreByChannel || {}), ...data.hasMoreByChannel }
+              : prev.chatHasMoreByChannel;
+
+          if (
+            nextChannels === prev.chatChannels &&
+            nextMessages === prev.chatMessages &&
+            nextHasMore === prev.chatHasMoreByChannel
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            chatChannels: nextChannels,
+            chatMessages: nextMessages,
+            chatHasMoreByChannel: nextHasMore,
+          };
+        });
+      } catch {
+        // Transient polling errors are ignored silently
+      }
+    },
+    [apiFetch]
+  );
+
+  const loadOlderChatMessages = useCallback(
+    async (channelId: string): Promise<number> => {
+      if (!tokenRef.current || !channelId) return 0;
+      const existingInChannel = (stateRef.current?.chatMessages ?? [])
+        .filter((m) => m.channelId === channelId)
+        .sort(compareChatMessages);
+      const oldestMsg = existingInChannel[0];
+
+      const params = new URLSearchParams({
+        channelId,
+        limit: String(DEFAULT_CHAT_PAGE_LIMIT),
+      });
+      if (oldestMsg) {
+        params.set('before', encodeChatCursor(oldestMsg));
+      }
+
+      const res = await apiFetch(`/api/chat?${params.toString()}`);
       if (res.status === 401) {
         tokenRef.current = null;
         setAuthStatus('unauthenticated');
         setState(null);
-        return;
+        return 0;
       }
-      if (!res.ok) return;
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'خطا در بارگیری پیام‌های قدیمی‌تر');
+      }
       const data = (await res.json()) as {
-        chatChannels?: ChatChannel[];
         chatMessages?: ChatMessage[];
+        hasMoreOlder?: boolean;
       };
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              chatChannels: Array.isArray(data.chatChannels) ? data.chatChannels : prev.chatChannels,
-              chatMessages: Array.isArray(data.chatMessages) ? data.chatMessages : prev.chatMessages,
-            }
-          : prev
-      );
-    } catch {
-      // Transient polling errors are ignored silently
-    }
-  }, [apiFetch]);
+      const older = Array.isArray(data.chatMessages) ? data.chatMessages : [];
+      setState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          chatMessages: older.length > 0 ? mergeChatMessages(prev.chatMessages, older) : prev.chatMessages,
+          chatHasMoreByChannel: {
+            ...(prev.chatHasMoreByChannel || {}),
+            [channelId]: Boolean(data.hasMoreOlder),
+          },
+        };
+      });
+      return older.length;
+    },
+    [apiFetch]
+  );
 
   const refreshNotifications = useCallback(async () => {
     if (!tokenRef.current) return;
@@ -506,6 +605,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       error,
       refresh: loadState,
       refreshChat,
+      loadOlderChatMessages,
       refreshNotifications,
       login,
       register,
@@ -526,6 +626,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       error,
       loadState,
       refreshChat,
+      loadOlderChatMessages,
       refreshNotifications,
       login,
       register,

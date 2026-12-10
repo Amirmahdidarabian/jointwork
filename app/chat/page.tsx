@@ -17,11 +17,24 @@ import { useJointwork } from '@/components/JointworkProvider';
 import { EmptyState, ErrorBanner, PageHeader } from '@/components/ui/JointworkPrimitives';
 import { formatJalaliDateTime, formatSecondsPersian } from '@/lib/jalali';
 
+import { compareChatMessages } from '@/lib/chatPagination';
+
 export default function InternalChatPage() {
-  const { state, getUser, getProject, can, apiFetch, refresh, refreshChat, showToast } = useJointwork();
+  const {
+    state,
+    getUser,
+    getProject,
+    can,
+    apiFetch,
+    refresh,
+    refreshChat,
+    loadOlderChatMessages,
+    showToast,
+  } = useJointwork();
   const [selectedChannelId, setSelectedChannelId] = useState<string>('');
   const [messageText, setMessageText] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Real browser MediaRecorder state
@@ -38,15 +51,21 @@ export default function InternalChatPage() {
   const recordStartMsRef = useRef<number>(0);
   const audioUploadInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Lightweight visibility-aware polling via GET /api/chat so new messages appear without full state rebuild
+  const channels = state?.chatChannels ?? [];
+  const activeChannel =
+    channels.find((c) => c.id === selectedChannelId) ?? channels[0] ?? null;
+  const activeChannelId = activeChannel?.id ?? '';
+
+  // Incremental visibility-aware polling via GET /api/chat?channelId=...&after=...
   useEffect(() => {
+    if (!activeChannelId) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshChat();
+        void refreshChat(activeChannelId);
       }
     }, 12000);
     return () => window.clearInterval(timer);
-  }, [refreshChat]);
+  }, [activeChannelId, refreshChat]);
 
   // Clean up object URL & active recorder tracks on unmount
   useEffect(() => {
@@ -59,14 +78,16 @@ export default function InternalChatPage() {
     };
   }, [recordedUrl]);
 
-  const channels = state?.chatChannels ?? [];
-  const activeChannel =
-    channels.find((c) => c.id === selectedChannelId) ?? channels[0] ?? null;
-
   const messages = useMemo(() => {
     if (!state || !activeChannel) return [];
-    return state.chatMessages.filter((m) => m.channelId === activeChannel.id);
+    return state.chatMessages
+      .filter((m) => m.channelId === activeChannel.id)
+      .sort(compareChatMessages);
   }, [state, activeChannel]);
+
+  const hasMoreOlder = Boolean(
+    activeChannel && state?.chatHasMoreByChannel?.[activeChannel.id]
+  );
 
   if (!state) return null;
 
@@ -189,7 +210,7 @@ export default function InternalChatPage() {
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'خطا در ارسال پیام صوتی');
       clearRecordedAudio();
-      await refresh();
+      await refreshChat(activeChannel.id);
       showToast('پیام صوتی با موفقیت در کانال ارسال شد.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا در ارسال پیام صوتی');
@@ -224,11 +245,24 @@ export default function InternalChatPage() {
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'خطا در ارسال پیام');
       setMessageText('');
-      await refresh();
+      await refreshChat(activeChannel.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleLoadOlder = async () => {
+    if (!activeChannel || loadingOlder) return;
+    setLoadingOlder(true);
+    setError(null);
+    try {
+      await loadOlderChatMessages(activeChannel.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در بارگیری پیام‌های قدیمی‌تر');
+    } finally {
+      setLoadingOlder(false);
     }
   };
 
@@ -350,6 +384,19 @@ export default function InternalChatPage() {
               </div>
 
               <div className="flex-1 p-3.5 sm:p-5 space-y-4 overflow-y-auto max-h-[500px] min-w-0">
+                {hasMoreOlder && (
+                  <div className="flex justify-center pb-1">
+                    <button
+                      type="button"
+                      data-testid="chat-load-older-btn"
+                      disabled={loadingOlder}
+                      onClick={() => void handleLoadOlder()}
+                      className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-[#E6F6F3] hover:border-[#0E7C7B]/40 text-xs font-semibold text-[#0F2537] disabled:opacity-50 transition-colors"
+                    >
+                      {loadingOlder ? 'در حال بارگیری پیام‌های قدیمی‌تر...' : 'بارگیری پیام‌های قدیمی‌تر'}
+                    </button>
+                  </div>
+                )}
                 {messages.length === 0 && (
                   <div className="text-center py-12 text-xs text-slate-400">
                     هنوز پیامی در این کانال ثبت نشده است. اولین پیام متنی یا صوتی را ارسال کنید.
