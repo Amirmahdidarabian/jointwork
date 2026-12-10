@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSeedDatabase } from './seed';
-import { getAccessibleProjects } from './rbac';
+import { getAccessibleProjects, getEligibleReportRecipients } from './rbac';
 import {
   sanitizeUserForPeer,
   signSessionToken,
@@ -15,6 +15,9 @@ import { readDatabaseFromFile } from './db';
 import { reviewReportAction, submitReportForReview } from './approvals';
 import { isValidISODate } from './jalali';
 import { AIProviderError, transcribeAudioWithGemini } from './ai';
+import { parseAudioDurationSecFromBuffer, resolveMeetingDurationSec } from './audioDuration';
+import { areUnitsEquivalent, normalizeMeasurementUnit } from './units';
+import { calculateStageAwareCostEstimate } from './bim';
 
 test('getAccessibleProjects excludes projects where view_project permission is revoked', () => {
   const db = createSeedDatabase();
@@ -29,6 +32,21 @@ test('getAccessibleProjects excludes projects where view_project permission is r
   const after = getAccessibleProjects(db, 'usr_sara').map((p) => p.id);
   assert.equal(after.includes('prj_sepehr'), false);
   assert.equal(after.includes('prj_aftab'), true);
+});
+
+test('getEligibleReportRecipients excludes team_lead when default approve_changes permission is false', () => {
+  const db = createSeedDatabase();
+  // In prj_aftab: usr_amir is project_manager (approve_changes=true), usr_sara is team_lead (approve_changes=false)
+  const recipients = getEligibleReportRecipients(db, 'prj_aftab');
+  const ids = recipients.map((r) => r.userId);
+  assert.equal(ids.includes('usr_amir'), true);
+  assert.equal(ids.includes('usr_sara'), false);
+
+  // If project admin explicitly grants approve_changes to team_lead, Sara becomes eligible
+  const matrix = db.rolePermissions.find((rp) => rp.projectId === 'prj_aftab')!;
+  matrix.roles.team_lead.approve_changes = true;
+  const updatedIds = getEligibleReportRecipients(db, 'prj_aftab').map((r) => r.userId);
+  assert.equal(updatedIds.includes('usr_sara'), true);
 });
 
 test('signSessionToken encodes sessionVersion so logout/password-change revokes older tokens', () => {
@@ -159,3 +177,81 @@ test('transcribeAudioWithGemini blocks cloud upload when local-only AI mode has 
       err.status === 403
   );
 });
+
+test('parseAudioDurationSecFromBuffer and resolveMeetingDurationSec record real 2s WAV duration instead of 120s', () => {
+  // Build a real 2-second 8000Hz 8-bit mono WAV (16000 bytes of PCM data)
+  const pcmBytes = 16000;
+  const wav = Buffer.alloc(44 + pcmBytes);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + pcmBytes, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); // PCM
+  wav.writeUInt16LE(1, 22); // mono
+  wav.writeUInt32LE(8000, 24); // sampleRate
+  wav.writeUInt32LE(8000, 28); // byteRate
+  wav.writeUInt16LE(1, 32); // blockAlign
+  wav.writeUInt16LE(8, 34); // bitsPerSample
+  wav.write('data', 36);
+  wav.writeUInt32LE(pcmBytes, 40);
+
+  assert.equal(parseAudioDurationSecFromBuffer(wav, 'clip.wav'), 2);
+  // Even if an old client sends 120, server trusts real WAV duration = 2s
+  assert.equal(
+    resolveMeetingDurationSec({ buffer: wav, fileNameOrMime: 'clip.wav', clientDurationSec: 120 }),
+    2
+  );
+  // Short client-only duration (2s) is preserved without clamping to 5s
+  assert.equal(resolveMeetingDurationSec({ clientDurationSec: 2 }), 2);
+});
+
+test('areUnitsEquivalent treats m2 and مترمربع as compatible in BIM mapping and cost estimation', () => {
+  assert.equal(normalizeMeasurementUnit('m2'), 'مترمربع');
+  assert.equal(normalizeMeasurementUnit('m²'), 'مترمربع');
+  assert.equal(normalizeMeasurementUnit('متر مربع'), 'مترمربع');
+  assert.equal(areUnitsEquivalent('m2', 'مترمربع'), true);
+  assert.equal(areUnitsEquivalent('m3', 'مترمکعب'), true);
+  assert.equal(areUnitsEquivalent('pcs', 'عدد'), true);
+  assert.equal(areUnitsEquivalent('m2', 'مترمکعب'), false);
+
+  const db = createSeedDatabase();
+  const catalog = db.rateCatalogs[0];
+  const wallRate = catalog.items.find((i) => i.unit === 'مترمربع')!;
+  const est = calculateStageAwareCostEstimate({
+    comparisonRows: [
+      {
+        globalId: 'WALL_M2_TEST',
+        name: 'دیوار تست',
+        ifcType: 'IfcWall',
+        status: 'modified',
+        unit: 'm2',
+        beforeValue: 10,
+        afterValue: 15,
+        deltaValue: 5,
+        displacementMeters: 0,
+        missingQuantity: false,
+      },
+    ],
+    mappings: [
+      {
+        id: 'map_test_m2',
+        projectId: catalog.projectId,
+        elementGlobalId: 'WALL_M2_TEST',
+        elementName: 'دیوار تست',
+        modelUnit: 'm2',
+        catalogId: catalog.id,
+        rateItemId: wallRate.id,
+        evidenceNote: 'تست تطبیق m2 با مترمربع',
+        unitConflict: true, // even if stale flag was true, runtime checks equivalence
+        confirmed: true,
+        confirmedBy: 'usr_amir',
+        confirmedAt: new Date().toISOString(),
+      },
+    ],
+    catalog,
+    stage: 'unstarted',
+  });
+  assert.equal(est.unresolvedItems.length, 0);
+  assert.equal(est.netCostRial, Math.round(5 * wallRate.rateRial));
+});
+

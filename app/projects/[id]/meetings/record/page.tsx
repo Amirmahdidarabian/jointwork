@@ -13,6 +13,58 @@ import {
 } from '@/components/ui/JointworkPrimitives';
 import { formatSecondsPersian } from '@/lib/jalali';
 
+async function detectAudioBlobDurationSec(blob: Blob): Promise<number | null> {
+  if (typeof window === 'undefined') return null;
+  const fromAudioEl = await new Promise<number | null>((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio();
+    let settled = false;
+    const finish = (val: number | null) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(val);
+    };
+    const timeoutId = window.setTimeout(() => finish(null), 2500);
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => {
+      window.clearTimeout(timeoutId);
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        finish(Math.max(1, Math.round(audio.duration)));
+      } else {
+        finish(null);
+      }
+    };
+    audio.onerror = () => {
+      window.clearTimeout(timeoutId);
+      finish(null);
+    };
+    audio.src = url;
+  });
+
+  if (fromAudioEl !== null) return fromAudioEl;
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    const ctx = new AudioCtx();
+    try {
+      const arrayBuf = await blob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+      if (Number.isFinite(decoded.duration) && decoded.duration > 0) {
+        return Math.max(1, Math.round(decoded.duration));
+      }
+    } finally {
+      void ctx.close().catch(() => {});
+    }
+  } catch {
+    // Ignore decode failures; server-side container parser will resolve duration if possible
+  }
+  return null;
+}
+
 export default function RecordUploadMeetingPage() {
   const params = useParams();
   const router = useRouter();
@@ -24,6 +76,7 @@ export default function RecordUploadMeetingPage() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [uploadedDurationSec, setUploadedDurationSec] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,6 +123,7 @@ export default function RecordUploadMeetingPage() {
       setRecording(true);
       setElapsedSec(0);
       setUploadedFile(null);
+      setUploadedDurationSec(null);
       timerRef.current = window.setInterval(() => {
         setElapsedSec((prev) => prev + 1);
       }, 1000);
@@ -103,15 +157,21 @@ export default function RecordUploadMeetingPage() {
       form.append('title', title.trim());
       if (uploadedFile) {
         form.append('sourceType', 'uploaded_audio');
-        form.append('durationSec', '120');
+        const detectedDuration =
+          uploadedDurationSec ?? (await detectAudioBlobDurationSec(uploadedFile));
+        if (detectedDuration !== null && detectedDuration > 0) {
+          form.append('durationSec', String(Math.max(1, Math.round(detectedDuration))));
+        }
         form.append('file', uploadedFile, uploadedFile.name);
       } else if (recordedBlob) {
         form.append('sourceType', 'in_person_recording');
-        form.append('durationSec', String(Math.max(5, elapsedSec)));
+        const detectedRecorded = await detectAudioBlobDurationSec(recordedBlob);
+        const realDuration = detectedRecorded ?? Math.max(1, elapsedSec);
+        form.append('durationSec', String(Math.max(1, Math.round(realDuration))));
         form.append('file', recordedBlob, `meeting-${Date.now()}.webm`);
       } else {
         form.append('sourceType', 'in_person_recording');
-        form.append('durationSec', '60');
+        form.append('durationSec', '1');
       }
 
       const res = await apiFetch('/api/meetings', { method: 'POST', body: form });
@@ -196,7 +256,7 @@ export default function RecordUploadMeetingPage() {
             </div>
             {recordedBlob && !recording && (
               <div className="text-xs text-emerald-700 font-semibold">
-                صدای ضبط‌شده آماده ارسال است ({formatSecondsPersian(elapsedSec)}).
+                صدای ضبط‌شده آماده ارسال است ({formatSecondsPersian(Math.max(1, elapsedSec))}).
               </div>
             )}
           </div>
@@ -209,11 +269,18 @@ export default function RecordUploadMeetingPage() {
               ref={fileInputRef}
               type="file"
               accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg"
+              data-testid="meeting-audio-file-input"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0] || null;
                 setUploadedFile(f);
-                if (f) setRecordedBlob(null);
+                setUploadedDurationSec(null);
+                if (f) {
+                  setRecordedBlob(null);
+                  void detectAudioBlobDurationSec(f).then((dur) => {
+                    if (dur !== null) setUploadedDurationSec(dur);
+                  });
+                }
               }}
             />
             <div>
@@ -230,6 +297,9 @@ export default function RecordUploadMeetingPage() {
               <div className="inline-flex items-center justify-center gap-1.5 text-xs text-emerald-700 font-semibold">
                 <FileAudio className="w-4 h-4" />
                 <span dir="ltr">{uploadedFile.name}</span>
+                {uploadedDurationSec !== null && (
+                  <span className="tabular-nums">({formatSecondsPersian(uploadedDurationSec)})</span>
+                )}
               </div>
             )}
           </div>

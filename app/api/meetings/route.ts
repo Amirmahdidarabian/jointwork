@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { createUniqueStorageKey, mutateDatabase, saveUploadedBuffer } from '@/lib/db';
+import { resolveMeetingDurationSec } from '@/lib/audioDuration';
 import { renameSpeakerGroup, overrideSingleSegmentSpeaker } from '@/lib/speakers';
 import type { MeetingRecord, MeetingSourceType } from '@/lib/types';
 
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
     const projectId = String(formData.get('projectId') || '');
     const title = String(formData.get('title') || '').trim();
     const sourceType = (String(formData.get('sourceType') || 'uploaded_audio') as MeetingSourceType);
-    const durationSec = Math.max(5, Math.round(Number(formData.get('durationSec') || 60)));
+    const clientDurationRaw = formData.get('durationSec');
     const file = formData.get('file');
 
     if (!projectId || !title) {
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
     let audioFileId = 'aud_sample_1.wav';
     let audioFileName = `${title.slice(0, 24)}.wav`;
     let audioMimeType = 'audio/wav';
+    let uploadedBuf: Buffer | null = null;
 
     if (file && typeof file !== 'string') {
       const arrayBuf = await file.arrayBuffer();
@@ -50,12 +52,19 @@ export async function POST(req: NextRequest) {
           { status: 413 }
         );
       }
+      uploadedBuf = buf;
       const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'webm';
       const storageKey = saveUploadedBuffer(createUniqueStorageKey('aud', ext), buf);
       audioFileId = storageKey;
       audioFileName = file.name || storageKey;
       audioMimeType = file.type || 'audio/webm';
     }
+
+    const durationSec = resolveMeetingDurationSec({
+      buffer: uploadedBuf,
+      fileNameOrMime: `${audioFileName} ${audioMimeType}`,
+      clientDurationSec: clientDurationRaw,
+    });
 
     const meeting = await mutateDatabase((db) => {
       const now = new Date().toISOString();
@@ -116,7 +125,7 @@ export async function POST(req: NextRequest) {
       sourceType: body.sourceType || 'in_person_recording',
       status: 'uploaded',
       recordedAt: now,
-      durationSec: Math.max(5, Math.round(Number(body.durationSec) || 60)),
+      durationSec: resolveMeetingDurationSec({ clientDurationSec: body.durationSec }),
       uploadedBy: access.user.id,
       audioFileId: 'aud_sample_1.wav',
       audioFileName: 'recording.wav',

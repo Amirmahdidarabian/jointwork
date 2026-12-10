@@ -152,7 +152,7 @@ export function getEligibleReportRecipients(
   for (const m of members) {
     if (excludeUserId && m.userId === excludeUserId) continue;
     const canApprove = hasProjectPermission(db, m.userId, projectId, 'approve_changes');
-    if (m.projectRole === 'project_manager' || m.projectRole === 'team_lead' || canApprove) {
+    if (canApprove) {
       const user = db.users.find((u) => u.id === m.userId);
       if (user) {
         results.push({

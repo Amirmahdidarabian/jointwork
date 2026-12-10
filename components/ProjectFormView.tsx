@@ -298,9 +298,11 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-[#0E7C7B] focus:outline-none"
               >
                 <option value="active">فعال</option>
+                <option value="pending_start">در انتظار شروع</option>
                 <option value="delayed">دارای تأخیر</option>
                 <option value="paused">متوقف</option>
                 <option value="completed">تکمیل‌شده</option>
+                <option value="draft">پیش‌نویس</option>
               </select>
             </div>
           )}

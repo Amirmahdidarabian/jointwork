@@ -12,6 +12,7 @@ import type {
   ScheduleOfRatesItem,
 } from './types';
 import { extractIfcGeoreference } from './bimCoordinates';
+import { areUnitsEquivalent } from './units';
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -239,7 +240,7 @@ export function resolveAutoRateForElement(
   if (keywordMatch) return { item: keywordMatch, isAutoMatched: true };
 
   // 2. Unit-compatible installed_work fallback (e.g., m2 wall/slab -> m2 rate, m3 column/beam -> m3 rate)
-  const sameUnit = installed.find((it) => it.unit === unit);
+  const sameUnit = installed.find((it) => areUnitsEquivalent(it.unit, unit));
   if (sameUnit) return { item: sameUnit, isAutoMatched: true };
 
   // 3. Synthetic standard construction rate fallback derived from catalog's base installed rate
@@ -334,12 +335,18 @@ export function calculateStageAwareCostEstimate(params: {
     }
 
     const mapping = mappings.find((m) => m.elementGlobalId === row.globalId && m.catalogId === catalog.id);
-    if (mapping?.unitConflict) {
+    const mappedRate = mapping ? itemsById.get(mapping.rateItemId) : undefined;
+    const hasUnitConflict = mapping
+      ? mappedRate
+        ? !areUnitsEquivalent(mapping.modelUnit || row.unit, mappedRate.unit)
+        : Boolean(mapping.unitConflict)
+      : false;
+    if (hasUnitConflict) {
       unresolvedItems.push(`تعارض واحد بین مدل (${row.unit}) و فهرست‌بها برای «${row.name}».`);
       continue;
     }
 
-    let execRate: ScheduleOfRatesItem | undefined = mapping ? itemsById.get(mapping.rateItemId) : undefined;
+    let execRate: ScheduleOfRatesItem | undefined = mappedRate;
     let isAutoMatched = false;
     if (!execRate) {
       const auto = resolveAutoRateForElement(row.ifcType, row.unit, catalog, row.name);

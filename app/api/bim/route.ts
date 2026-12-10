@@ -10,6 +10,7 @@ import {
   getDefaultBimSheets,
   parseBimSourceFile,
 } from '@/lib/bim';
+import { areUnitsEquivalent } from '@/lib/units';
 import {
   buildSanitizedFavorite,
   canDeleteElementType,
@@ -991,7 +992,7 @@ export async function POST(req: NextRequest) {
       if (!cat || !rateItem) return null;
 
       const modelUnit = (body.modelUnit || 'مترمربع').trim();
-      const unitConflict = modelUnit !== rateItem.unit.trim();
+      const unitConflict = !areUnitsEquivalent(modelUnit, rateItem.unit);
 
       let existing = db.bimMappings.find(
         (m) =>

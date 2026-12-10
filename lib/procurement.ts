@@ -7,6 +7,7 @@ import type {
   ScheduleOfRatesItem,
 } from './types';
 import { toPersianDigits } from './jalali';
+import { areUnitsEquivalent } from './units';
 
 export interface PurchaseMetrics {
   estimatedQuantity: number;
@@ -183,7 +184,7 @@ export function detectPurchaseDiscrepancies(
   } else {
     const normPurchaseUnit = purchase.unit.trim();
     const normRateUnit = rateItem.unit.trim();
-    if (normPurchaseUnit !== normRateUnit) {
+    if (!areUnitsEquivalent(normPurchaseUnit, normRateUnit)) {
       const prev = findExisting('unit_mismatch');
       generated.push(
         prev ?? {

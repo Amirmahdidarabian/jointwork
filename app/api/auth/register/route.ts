@@ -101,7 +101,7 @@ export async function POST(req: NextRequest) {
       avatarInitials: initials,
       avatarColor,
       weeklyCapacityHours: 40,
-      isFinanceReviewer: true,
+      isFinanceReviewer: false,
       sessionVersion: 1,
       createdAt: now,
     };

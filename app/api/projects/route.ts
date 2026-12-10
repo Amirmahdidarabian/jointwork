@@ -6,6 +6,15 @@ import { createDefaultRolePermissions, getAccessibleProjects } from '@/lib/rbac'
 import { STANDARD_LIFECYCLE_PHASES } from '@/lib/constructionRag';
 import type { Project, ProjectRole, ProjectStatus } from '@/lib/types';
 
+const VALID_PROJECT_STATUSES: ProjectStatus[] = [
+  'active',
+  'pending_start',
+  'paused',
+  'delayed',
+  'completed',
+  'draft',
+];
+
 export async function GET(req: NextRequest) {
   const auth = requireAuth(req);
   if ('errorStatus' in auth) {
@@ -54,7 +63,8 @@ export async function POST(req: NextRequest) {
       id,
       title: body.title!.trim(),
       projectType: body.projectType?.trim() || 'مسکونی',
-      status: body.status || 'active',
+      status:
+        body.status && VALID_PROJECT_STATUSES.includes(body.status) ? body.status : 'active',
       startDate,
       targetDurationDays: duration,
       endDate,
@@ -185,7 +195,9 @@ export async function PATCH(req: NextRequest) {
     if (body.title?.trim()) project.title = body.title.trim();
     if (body.projectType?.trim()) project.projectType = body.projectType.trim();
     if (body.description !== undefined) project.description = body.description.trim();
-    if (body.status) project.status = body.status;
+    if (body.status && VALID_PROJECT_STATUSES.includes(body.status)) {
+      project.status = body.status;
+    }
     if (body.startDate && isValidISODate(body.startDate)) {
       project.startDate = body.startDate;
     }

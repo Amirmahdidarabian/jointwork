@@ -1,4 +1,4 @@
-export type ProjectStatus = 'active' | 'pending_start' | 'completed' | 'draft';
+export type ProjectStatus = 'active' | 'pending_start' | 'paused' | 'delayed' | 'completed' | 'draft';
 export type ProjectRole = 'project_manager' | 'team_lead' | 'team_member';
 export type DisciplineKey = 'architecture' | 'civil' | 'mep' | 'electrical';
 

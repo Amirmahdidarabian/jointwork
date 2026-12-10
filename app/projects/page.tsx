@@ -22,7 +22,18 @@ export default function ProjectsListPage() {
   const projects = useMemo(() => {
     if (!state) return [];
     return state.projects.filter((p) => {
-      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (statusFilter !== 'all') {
+        if (statusFilter === 'delayed') {
+          const hasOverdueTask = state.tasks.some(
+            (t) => t.projectId === p.id && t.status === 'overdue'
+          );
+          if (p.status !== 'delayed' && !(p.status !== 'completed' && hasOverdueTask)) {
+            return false;
+          }
+        } else if (p.status !== statusFilter) {
+          return false;
+        }
+      }
       if (query.trim()) {
         const q = query.trim().toLowerCase();
         if (
@@ -95,6 +106,8 @@ export default function ProjectsListPage() {
           <option value="all">همه وضعیت‌ها</option>
           <option value="active">فعال</option>
           <option value="pending_start">در انتظار شروع</option>
+          <option value="delayed">دارای تأخیر</option>
+          <option value="paused">متوقف</option>
           <option value="completed">تکمیل‌شده</option>
           <option value="draft">پیش‌نویس</option>
         </select>

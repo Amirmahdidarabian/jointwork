@@ -25,6 +25,8 @@ import { ProGanttChart } from '@/components/ProGanttChart';
 export const PROJECT_STATUS_META: Record<ProjectStatus, { label: string; className: string }> = {
   active: { label: 'فعال', className: 'bg-[#E6F6F3] text-[#0D7A72]' },
   pending_start: { label: 'در انتظار شروع', className: 'bg-amber-50 text-amber-800' },
+  paused: { label: 'متوقف', className: 'bg-slate-200 text-slate-700' },
+  delayed: { label: 'دارای تأخیر', className: 'bg-rose-50 text-rose-700' },
   completed: { label: 'تکمیل‌شده', className: 'bg-emerald-50 text-emerald-800' },
   draft: { label: 'پیش‌نویس', className: 'bg-slate-100 text-slate-700' },
 };
