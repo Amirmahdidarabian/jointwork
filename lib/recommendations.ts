@@ -1,3 +1,4 @@
+import { canExecuteTask } from './rbac';
 import type {
   DatabaseState,
   DisciplineKey,
@@ -120,7 +121,7 @@ export function recommendAssignees(params: {
   const requestedHours = params.estimatedHours ?? 16;
 
   const windowWorkdays = Math.max(1, diffWorkdays(startDate, endDate) + 1);
-  const members = db.memberships.filter((m) => m.projectId === projectId);
+  const members = db.memberships.filter((m) => m.projectId === projectId && canExecuteTask(db, m.userId, projectId));
   const viewerAllowedProjects = viewerUserId
     ? new Set(getAccessibleProjects(db, viewerUserId).map((p) => p.id))
     : null;

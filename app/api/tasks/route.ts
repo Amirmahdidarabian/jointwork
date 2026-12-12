@@ -1,3 +1,4 @@
+import { canExecuteTask } from '@/lib/rbac';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
@@ -92,6 +93,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
 
+  if ([body.assigneeId, ...(Array.isArray(body.tasks) ? body.tasks.map(t => t?.assigneeId) : [])]
+      .some(id => id != null && !canExecuteTask(access.db, id, body.projectId!))) {
+    return NextResponse.json({ error: 'مسئول اجرا باید مجوز ثبت پیشرفت در همین پروژه را داشته باشد.' }, {status: 400});
+  }
   if (body.action === 'batch_create') {
     if (!Array.isArray(body.tasks) || body.tasks.length === 0) {
       return NextResponse.json({ error: 'فهرست فعالیت‌ها برای ثبت گروهی خالی است.' }, { status: 400 });
@@ -412,6 +417,7 @@ export async function PATCH(req: NextRequest) {
     blockerNote?: string;
     completionNote?: string;
     submitCompletion?: boolean;
+    reviewDelivery?: 'accept' | 'return';
     // Locked date explicit revision
     reviseLock?: boolean;
     lockType?: TaskLockType;
@@ -428,6 +434,9 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
 
+  if (body.assigneeId != null && !canExecuteTask(auth.db, body.assigneeId, body.projectId)) {
+    return NextResponse.json({ error: 'مسئول اجرا در این پروژه مجاز نیست.' }, {status: 400});
+  }
   const canAssign = hasProjectPermission(auth.db, auth.user.id, body.projectId, 'assign_tasks');
   const canApproveCompletion = hasProjectPermission(
     auth.db,
@@ -452,6 +461,9 @@ export async function PATCH(req: NextRequest) {
     );
   }
 
+  if (body.reviewDelivery && (!canApproveCompletion || !['accept','return'].includes(body.reviewDelivery))) {
+    return NextResponse.json({error:'مجوز بازبینی تحویل را ندارید.'}, {status:403});
+  }
   const hasManagerOnlyFields =
     Boolean(body.reviseLock) ||
     body.lockType !== undefined ||
@@ -477,7 +489,7 @@ export async function PATCH(req: NextRequest) {
         { status: 403 }
       );
     }
-  } else if (!canAssign && !canUpdateProgress && !(body.status === 'completed' && canApproveCompletion)) {
+  } else if (!body.reviewDelivery && !canAssign && !canUpdateProgress && !(body.status === 'completed' && canApproveCompletion)) {
     return NextResponse.json(
       { error: 'شما مجوز لازم برای ثبت پیشرفت کار در این پروژه را ندارید.' },
       { status: 403 }
@@ -536,9 +548,16 @@ export async function PATCH(req: NextRequest) {
     const task = db.tasks.find((t) => t.id === body.id && t.projectId === body.projectId);
     if (!task) return { error: 'کار مورد نظر یافت نشد.', status: 404 as const };
 
+    if (body.reviewDelivery && (task.status !== 'pending_review' || body.submitCompletion ||
+        (body.reviewDelivery === 'return' && !body.blockerNote?.trim()))) {
+      return {error:'وضعیت تحویل را بررسی و برای برگشت دلیل ثبت کنید.',status:409 as const};
+    }
+    if (!canApproveCompletion && (task.status === 'pending_review' || (!canAssign && task.status === 'completed'))) {
+      return {error:'این تحویل در اختیار بازبین است.', status:409 as const};
+    }
     // Non-managers can ONLY update progress on tasks assigned to themselves,
     // except reviewers with approve_changes who are explicitly approving task completion.
-    const isReviewerCompleting = canApproveCompletion && body.status === 'completed';
+    const isReviewerCompleting = canApproveCompletion && (body.reviewDelivery || body.status === 'completed');
     if (!canAssign && !isReviewerCompleting && task.assigneeId !== auth.user.id) {
       return {
         error: 'شما فقط می‌توانید پیشرفت کارهای محول‌شده به خودتان را ثبت یا به‌روزرسانی کنید.',
@@ -601,10 +620,17 @@ export async function PATCH(req: NextRequest) {
         candidate.actualEndDate = now.slice(0, 10);
       }
     }
-    if (body.submitCompletion) {
+    const submitted = (body.submitCompletion || body.status === 'pending_review') && task.status !== 'pending_review';
+    if (submitted) {
       candidate.status = 'pending_review';
       candidate.progress = 100;
       candidate.completionNote = body.completionNote?.trim() || candidate.completionNote;
+    }
+    if (body.reviewDelivery) {
+      const accepted = body.reviewDelivery === 'accept';
+      candidate.status = accepted ? 'completed' : 'in_progress';
+      candidate.actualEndDate = accepted ? now.slice(0,10) : null;
+      if (accepted) candidate.progress = 100;
     }
     if (body.completionNote !== undefined) candidate.completionNote = body.completionNote.trim();
     if (body.blockerNote !== undefined) candidate.blockerNote = body.blockerNote.trim();
@@ -647,12 +673,20 @@ export async function PATCH(req: NextRequest) {
       return { error: cycle.error || 'وابستگی حلقوی مجاز نیست.', status: 400 as const };
     }
 
-    const recalc = recalculateProjectSchedule(candidateProjectTasks);
+    const planChanged = ['startDate','durationDays','phaseId','title','lockType','lockedDateTime','dependencyIds','assigneeId'].some(key =>
+      JSON.stringify(candidate[key as keyof Task]) !== JSON.stringify(task[key as keyof Task]));
+    const recalc = planChanged ? recalculateProjectSchedule(candidateProjectTasks) : {tasks:candidateProjectTasks, conflicts: []};
     db.tasks = db.tasks.filter((t) => t.projectId !== task.projectId).concat(recalc.tasks);
     const proj = db.projects.find((p) => p.id === task.projectId);
     if (proj) {
-      proj.scheduleVersion += 1;
+      if (planChanged) proj.scheduleVersion += 1;
       proj.updatedAt = now;
+    }
+    if (task.status === 'pending_review' && candidate.status !== task.status && candidate.assigneeId) {
+      db.notifications.unshift({id: 'ntf_result_' + Date.now(), projectId: task.projectId, userId: candidate.assigneeId,
+        title: candidate.status === 'completed' ? 'تحویل تأیید شد' : 'کار برای اصلاح برگشت',
+        body: candidate.title + ' · ' + (candidate.blockerNote || candidate.completionNote || ''),
+        linkHref: `/projects/${task.projectId}/tasks/${task.id}`, category:'task', read:false, createdAt:now});
     }
 
     if (canAssign && body.reviseLock && body.lockType) {
@@ -671,7 +705,7 @@ export async function PATCH(req: NextRequest) {
       });
     }
 
-    if (body.submitCompletion && proj) {
+    if (submitted && proj) {
       db.notifications.unshift({
         id: `ntf_${Date.now()}_comp`,
         projectId: candidate.projectId,
@@ -706,7 +740,7 @@ export async function PATCH(req: NextRequest) {
         actorId: auth.user.id,
         actorLabel: auth.user.fullName,
         eventType: 'task_updated',
-        title: body.submitCompletion ? 'ارسال تکمیل کار برای بررسی' : 'به‌روزرسانی کار',
+        title: submitted ? 'ارسال تکمیل کار برای بررسی' : 'به‌روزرسانی کار',
         referenceLabel: candidate.title,
         beforeValue: prevSummary,
         afterValue: `${candidate.status} (${toPersianDigits(candidate.progress)}٪)`,

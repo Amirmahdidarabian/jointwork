@@ -1,5 +1,7 @@
 'use client';
+import { reviewQueue } from '@/lib/workflow';
 
+import { useSearchParams } from 'next/navigation';
 import React, { useMemo } from 'react';
 import Link from 'next/link';
 import {
@@ -26,7 +28,17 @@ import { ErpProcessStepper, type ErpProcessStep } from '@/components/ui/ErpProce
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 
 export default function ManagerDashboardPage() {
-  const { state, getUser, getProject } = useJointwork();
+  const { state: all, getUser, getProject } = useJointwork();
+  const requested = useSearchParams().get('projectId');
+  const scope = all?.projects.find(p => p.id === requested)?.id;
+  const state = useMemo(() => {
+    if (!all || !scope) return all;
+    const within = (item: {projectId:string}) => item.projectId === scope;
+    return {...all, projects: all.projects.filter(p => p.id === scope), tasks: all.tasks.filter(within),
+      bimVersions:all.bimVersions.filter(within), reports: all.reports.filter(within), decisions: all.decisions.filter(within), designInbox: all.designInbox?.filter(within),
+      procurementDiscrepancies: all.procurementDiscrepancies.filter(within),
+      scheduleConflictsByProject: {[scope]: all.scheduleConflictsByProject[scope] || []}};
+  },[all,scope]);
 
   const primaryProjectId = state?.projects[0]?.id || '';
 
@@ -45,10 +57,6 @@ export default function ManagerDashboardPage() {
   const pendingDecisions = useMemo(
     () => state?.decisions.filter((d) => d.status === 'pending_review') ?? [],
     [state?.decisions]
-  );
-  const pendingReports = useMemo(
-    () => state?.reports.filter((r) => r.status === 'pending_review') ?? [],
-    [state?.reports]
   );
   const openDiscrepancies = useMemo(
     () => state?.procurementDiscrepancies.filter((d) => d.status !== 'resolved') ?? [],
@@ -117,9 +125,48 @@ export default function ManagerDashboardPage() {
 
   if (!state) return null;
 
-  const awaitingReviewCount = pendingDecisions.length + pendingReports.length;
+  const queue = reviewQueue(state);
+  const awaitingReviewCount = queue.count;
+  const approvalsUrl = scope ? '/approvals?projectId=' + scope : '/approvals';
+  if (state.projects.length && (!state.projects.every(p => state.myRoles[p.id] === 'project_manager'))) {
+    const lead = state.projects.some(p => state.myRoles[p.id] === 'team_lead');
+    const mine = state.memberships.filter(m => m.userId === state.currentUser.id);
+    const work = state.tasks.filter(t => t.status !== 'completed' && (t.assigneeId === state.currentUser.id ||
+      state.myRoles[t.projectId] === 'project_manager' || (state.myRoles[t.projectId] === 'team_lead' &&
+      state.memberships.some(m => m.projectId === t.projectId && m.userId === t.assigneeId && m.teamId === mine.find(a => a.projectId === t.projectId)?.teamId))))
+      .sort((a,b) => a.endDate.localeCompare(b.endDate));
+    return <div className="space-y-4">
+      <PageHeader title={lead ? 'تیم من' : 'کارهای من'} subtitle={scope ? getProject(scope)?.title : 'همهٔ پروژه‌ها · به ترتیب موعد تحویل'} />
+      <div className="flex flex-wrap gap-2">
+        {state.projects.map(p => <Link className="rounded-lg border bg-white p-3 text-sm text-teal-900" href={`/?projectId=${p.id}`} key={p.id}>{p.title} · {state.myRoles[p.id] === 'team_lead' ? 'سرپرست' : state.myRoles[p.id] === 'project_manager' ? 'مدیر' : 'عضو'}</Link>)}
+        <Link href="/workspace" className="rounded-lg border bg-white p-3 text-sm">کارتابل شخصی</Link>
+        {!!queue.count && <Link href={approvalsUrl} className="rounded-lg bg-teal-800 p-3 text-sm text-white">منتظر اقدام من · {toPersianDigits(queue.count)}</Link>}
+      </div>
+      {queue.cases.map(c => <Link className="block rounded-xl bg-amber-50 p-4 text-sm" key={c.id} href={`/projects/${c.projectId}/decisions/${c.id}`}>بررسی پرونده · {c.title}</Link>)}
+      {!work.length && <p className="p-4 text-sm">کاری با موعد باز ندارید.</p>}
+      {work.map(t => <Link key={t.id} href={`/projects/${t.projectId}/tasks/${t.id}`} className="block space-y-2 rounded-xl border bg-white p-4 hover:border-teal-600">
+        <div className="flex flex-wrap justify-between gap-2"><strong>{t.title}</strong><TaskStatusLabel status={t.status}/></div>
+        <p className="text-sm text-slate-600">{getProject(t.projectId)?.title} · {getUser(t.assigneeId)?.fullName || 'تعیین مسئول'} · تحویل {formatJalaliShort(t.endDate)} · {toPersianDigits(t.progress)}٪</p>
+        {t.blockerNote && <p className="text-sm text-amber-800">مانع · {t.blockerNote}</p>}
+      </Link>)}
+    </div>;
+  }
 
   // Fresh user panel with zero projects yet: clean onboarding CTA
+  if (state.projects.length === 0 && state.portalProjects?.length) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="پروژه‌های من" subtitle="برای پیگیری درخواست یا بررسی تخصصی، پروژه را باز کنید." />
+        <div className="grid gap-3 sm:grid-cols-2">
+          {state.portalProjects.map((project) => <Link key={project.id} href={`/projects/${project.id}/client`} className="rounded-xl border bg-white p-4 text-teal-900 hover:border-teal-700">
+            <p className="font-bold">{project.title}</p>
+            <p className="text-sm">{project.role === 'client' ? 'پنل کارفرما' : 'پنل بررسی تخصصی'}</p>
+          </Link>)}
+        </div>
+      </div>
+    );
+  }
+
   if (state.projects.length === 0) {
     return (
       <div className="space-y-6" data-testid="empty-dashboard">
@@ -227,7 +274,7 @@ export default function ManagerDashboardPage() {
       label: '۴. بررسی و تأیید نهایی',
       subtitle: `${toPersianDigits(awaitingReviewCount)} مورد در انتظار`,
       status: awaitingReviewCount > 0 ? 'current' : 'upcoming',
-      href: '/approvals',
+      href: approvalsUrl,
     },
   ];
 
@@ -241,8 +288,8 @@ export default function ManagerDashboardPage() {
       : awaitingReviewCount > 0
         ? {
             label: 'ورود به کارتابل تأیید',
-            description: `${toPersianDigits(awaitingReviewCount)} درخواست تغییر یا گزارش در صف تصمیم‌گیری مدیر پروژه است.`,
-            href: '/approvals',
+            description: `${toPersianDigits(awaitingReviewCount)} مورد منتظر بررسی شماست.`,
+            href: approvalsUrl,
           }
         : {
             label: 'کنترل خرید و مصالح',
@@ -265,7 +312,7 @@ export default function ManagerDashboardPage() {
               <span>پروژه جدید</span>
             </Link>
             <Link
-              href="/approvals"
+              href={approvalsUrl}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               <ClipboardCheck className="w-4 h-4 text-[#0E7C7B]" />
@@ -320,7 +367,7 @@ export default function ManagerDashboardPage() {
         </Link>
 
         <Link
-          href="/approvals"
+          href={approvalsUrl}
           className="bg-white border border-slate-200 rounded-xl p-4 hover:border-[#0E7C7B] transition-colors"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
@@ -331,7 +378,7 @@ export default function ManagerDashboardPage() {
             {toPersianDigits(awaitingReviewCount)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            {toPersianDigits(pendingDecisions.length)} تغییر · {toPersianDigits(pendingReports.length)} گزارش
+            {toPersianDigits(queue.decisions.length + queue.cases.length)} تغییر · {toPersianDigits(queue.reports.length)} گزارش · {toPersianDigits(queue.tasks.length)} تحویل
           </div>
         </Link>
 
@@ -513,7 +560,7 @@ export default function ManagerDashboardPage() {
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
               <h2 className="text-sm font-bold text-[#0F2537]">تصمیم‌ها و درخواست‌های تغییر</h2>
-              <Link href="/approvals" className="text-xs font-semibold text-[#0E7C7B] hover:underline">
+              <Link href={approvalsUrl} className="text-xs font-semibold text-[#0E7C7B] hover:underline">
                 همه موارد
               </Link>
             </div>

@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "tsx --test lib/auth.test.ts lib/auditFixes.test.ts lib/bimDomain.test.ts lib/constructionRag.test.ts lib/jointwork.test.ts lib/ollama.test.ts lib/security.test.ts",
+    "test": "node --import tsx --test lib/auth.test.ts lib/auditFixes.test.ts lib/bimDomain.test.ts lib/constructionRag.test.ts lib/designChanges.test.ts lib/jointwork.test.ts lib/ollama.test.ts lib/security.test.ts",
     "clean": "next clean"
   },
   "dependencies": {

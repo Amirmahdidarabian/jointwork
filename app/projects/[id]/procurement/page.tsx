@@ -137,8 +137,14 @@ export default function ProjectProcurementPage() {
     ? invoices.find((i) => i.id === effectivePurchase.invoiceId)
     : undefined;
 
+  const [orderOnly, setOrderOnly] = useState(false);
+  const openInvoice = () => {
+    setActiveTab('purchases');
+    requestAnimationFrame(() => document.getElementById('invoice-panel')?.scrollIntoView({block:'start'}));
+  };
   const filteredDiscrepancies = useMemo(() => {
     return discrepancies.filter((d) => {
+      if (orderOnly && effectivePurchase && d.purchaseId !== effectivePurchase.id) return false;
       if (discTypeFilter !== 'all' && d.type !== discTypeFilter) return false;
       if (discStatusFilter !== 'all' && d.status !== discStatusFilter) return false;
       if (discQuery.trim()) {
@@ -151,7 +157,7 @@ export default function ProjectProcurementPage() {
       }
       return true;
     });
-  }, [discrepancies, discTypeFilter, discStatusFilter, discQuery, purchases]);
+  }, [discrepancies, discTypeFilter, discStatusFilter, discQuery, purchases, orderOnly, effectivePurchase]);
 
   const effectiveDiscrepancy =
     filteredDiscrepancies.find((d) => d.id === selectedDiscrepancyId) ||
@@ -427,28 +433,28 @@ export default function ProjectProcurementPage() {
 
       {/* 4-Stage Guided Procurement Workflow (Odoo Purchase -> Receipt -> Consumption -> Audit) */}
       {(() => {
-        const finalizedCount = purchases.filter((p) => p.status === 'finalized').length;
-        const openDiscCount = discrepancies.filter((d) => d.status === 'open').length;
+        const finalized = effectivePurchase?.status === 'finalized';
+        const usageCount = usages.filter(u => u.purchaseId === effectivePurchase?.id).length;
+        const openDiscCount = discrepancies.filter(d => d.purchaseId === effectivePurchase?.id && d.status === 'open').length;
         const procSteps: ErpProcessStep[] = [
           {
             id: 'purchases',
             label: 'ثبت خرید و تحویل جزئی',
-            subtitle: `${toPersianDigits(purchases.length)} سفارش ثبت‌شده`,
-            count: purchases.length,
+            subtitle: effectiveMetrics ? `تحویل ${toPersianDigits(effectiveMetrics.receivedQuantity)} از ${toPersianDigits(effectiveMetrics.orderedQuantity)}` : 'انتخاب سفارش',
             status: activeTab === 'purchases' ? 'current' : purchases.length > 0 ? 'completed' : 'upcoming',
           },
           {
             id: 'usage',
             label: 'مصرف و موجودی انبار',
-            subtitle: `${toPersianDigits(usages.length)} سند مصرف`,
-            count: usages.length,
-            status: activeTab === 'usage' ? 'current' : usages.length > 0 ? 'completed' : 'upcoming',
+            subtitle: `${toPersianDigits(usageCount)} سند مصرف`,
+            count: usageCount,
+            status: activeTab === 'usage' ? 'current' : usageCount > 0 ? 'completed' : 'upcoming',
           },
           {
             id: 'invoice_gate',
             label: 'استعلام فاکتور و نهایی‌سازی',
-            subtitle: `${toPersianDigits(finalizedCount)} از ${toPersianDigits(purchases.length)} نهایی‌شده`,
-            status: finalizedCount === purchases.length && purchases.length > 0 ? 'completed' : activeTab === 'purchases' ? 'upcoming' : 'upcoming',
+            subtitle: finalized ? 'نهایی شده' : effectiveInvoice ? INVOICE_STATUS_META[effectiveInvoice.status].label : 'در انتظار فاکتور',
+            status: finalized ? 'completed' : 'upcoming',
           },
           {
             id: 'discrepancies',
@@ -464,13 +470,13 @@ export default function ProjectProcurementPage() {
             ? {
                 label: 'مشاهده مغایرت‌های باز',
                 description: 'برای نهایی‌کردن خرید، فاکتور را در ستون چپ بارگذاری و استعلام کنید یا مغایرت‌ها را ببندید.',
-                onClick: () => setActiveTab('discrepancies'),
+                onClick: () => {setOrderOnly(true);setActiveTab('discrepancies');},
               }
             : activeTab === 'usage'
               ? {
                   label: 'بازگشت به فاکتور و نهایی‌سازی',
                   description: 'مصرف مصالح را ثبت کنید تا موجودی انبار به‌صورت خودکار به‌روز شود.',
-                  onClick: () => setActiveTab('purchases'),
+                  onClick: openInvoice,
                 }
               : canManageProc
                 ? {
@@ -482,11 +488,19 @@ export default function ProjectProcurementPage() {
 
         return (
           <div className="mb-5">
+            {effectivePurchase && <div className="mb-3 flex flex-wrap gap-2">
+              <select aria-label="سفارش فعال" className="max-w-full rounded-lg border bg-white p-2 text-sm" value={effectivePurchase.id} onChange={e => setSelectedPurchaseId(e.target.value)}>
+                {purchases.map(p => <option key={p.id} value={p.id}>{p.itemName} · {p.id.slice(-5)}</option>)}
+              </select>
+              <button className="rounded-lg border bg-white px-4 py-2 text-sm" onClick={openInvoice}>فاکتور همین سفارش</button>
+              {activeTab !== 'purchases' && <button className="rounded-lg border bg-white px-4 py-2 text-sm" onClick={() => setOrderOnly(!orderOnly)}>{orderOnly ? 'همهٔ سفارش‌ها' : 'فقط این سفارش'}</button>}
+            </div>}
             <ErpProcessStepper
-              title="فرایند ۴ مرحله‌ای کنترل خرید، انبار و فاکتور"
+              title={effectivePurchase ? 'پیگیری سفارش · ' + effectivePurchase.itemName : 'کنترل خرید، انبار و فاکتور'}
               steps={procSteps}
               onSelectStep={(stepId) => {
-                if (stepId === 'invoice_gate') setActiveTab('purchases');
+                setOrderOnly(Boolean(effectivePurchase));
+                if (stepId === 'invoice_gate') openInvoice();
                 else setActiveTab(stepId as typeof activeTab);
               }}
               nextAction={nextProcAction}
@@ -873,7 +887,7 @@ export default function ProjectProcurementPage() {
           {/* Left Panel: فاکتور خرید + بررسی و استعلام + نهایی‌کردن خرید */}
           <div className="lg:col-span-5 space-y-4">
             {effectivePurchase && (
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div id="invoice-panel" className="scroll-mt-24 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-bold text-[#0F2537] flex items-center gap-2">
                     <FileText className="w-4 h-4 text-[#0E7C7B]" />
@@ -1172,7 +1186,7 @@ export default function ProjectProcurementPage() {
           <div className="lg:col-span-8 space-y-4">
             {/* Stock Summary Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {purchases.map((p) => {
+              {purchases.filter(p => !orderOnly || p.id === effectivePurchase?.id).map((p) => {
                 const m = computePurchaseMetrics(p, usages);
                 return (
                   <div key={p.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
@@ -1225,7 +1239,7 @@ export default function ProjectProcurementPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {usages.map((u) => {
+                  {usages.filter(u => !orderOnly || u.purchaseId === effectivePurchase?.id).map((u) => {
                     const p = purchases.find((item) => item.id === u.purchaseId);
                     return (
                       <tr key={u.id}>

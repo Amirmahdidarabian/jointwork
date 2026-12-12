@@ -1,3 +1,4 @@
+import { organizationTeams, ORGANIZATION_UNITS, rolesForParty } from '@/lib/projectOrganization';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { deleteUploadedBuffer, mutateDatabase } from '@/lib/db';
@@ -95,8 +96,12 @@ export async function POST(req: NextRequest) {
       : 'active';
   const cleanManagerId = typeof body.managerId === 'string' ? body.managerId : undefined;
   const cleanInitialMembers = Array.isArray(body.initialMembers)
-    ? (body.initialMembers as Array<{ userId: string; projectRole?: ProjectRole }>)
+    ? (body.initialMembers as Array<{ userId: string; projectRole?: ProjectRole;unitId?:string;positionTitle?:string }>)
     : undefined;
+  if (cleanInitialMembers?.some(m => {
+    const unit = ORGANIZATION_UNITS.find(u => u.id === m?.unitId);
+    return !m?.userId || (m.unitId && !unit) || !rolesForParty(unit?.party ?? 'contractor').includes(m.projectRole ?? 'team_member');
+  })) return NextResponse.json({error:'نقش عضو اولیه با واحد انتخابی سازگار نیست.'}, {status:400});
   const startDate =
     typeof body.startDate === 'string' && isValidISODate(body.startDate)
       ? body.startDate
@@ -137,6 +142,8 @@ export async function POST(req: NextRequest) {
       { id: `tm_${id}_mep`, projectId: id, name: 'تیم تأسیسات مکانیکی', discipline: 'mep' }
     );
 
+    db.teams.push(...organizationTeams(id, db.teams));
+
     db.memberships.push({
       id: `mem_${Date.now()}_pm`,
       projectId: id,
@@ -163,13 +170,14 @@ export async function POST(req: NextRequest) {
         const userObj = db.users.find((u) => u.id === m.userId);
         if (!userObj) return;
         assignedIds.add(m.userId);
-        const matchingTeam =
-          projectTeams.find((t) => t.discipline === userObj.primaryDiscipline)?.id || archTeamId;
+        const matchingTeam = projectTeams.find(t =>
+          (t.organizationUnitId ?? t.discipline) === (m.unitId || userObj.primaryDiscipline))?.id || archTeamId;
         db.memberships.push({
           id: `mem_${Date.now()}_init_${idx}`,
           projectId: id,
           userId: m.userId,
           teamId: matchingTeam,
+          positionTitle: typeof m.positionTitle === 'string' ? m.positionTitle.trim().slice(0,120) : undefined,
           projectRole: m.projectRole || 'team_member',
         });
       });
@@ -369,6 +377,11 @@ export async function DELETE(req: NextRequest) {
     db.teams = db.teams.filter((t) => t.projectId !== projectId);
     db.memberships = db.memberships.filter((m) => m.projectId !== projectId);
     db.rolePermissions = db.rolePermissions.filter((rp) => rp.projectId !== projectId);
+    db.projectInvitations = db.projectInvitations?.filter((i) => i.projectId !== projectId);
+    db.designCases = db.designCases?.filter((item) => item.projectId !== projectId);
+    db.designDocumentPages = db.designDocumentPages?.filter((item) => item.projectId !== projectId);
+    db.designResponsibilityRules = db.designResponsibilityRules?.filter((item) => item.projectId !== projectId);
+    db.researchScenarios = db.researchScenarios?.filter((item) => item.projectId !== projectId);
     db.scoreRevisions = db.scoreRevisions.filter((sr) => sr.projectId !== projectId);
     db.phases = db.phases.filter((ph) => ph.projectId !== projectId);
     db.tasks = db.tasks.filter((t) => t.projectId !== projectId);
@@ -378,6 +391,7 @@ export async function DELETE(req: NextRequest) {
     db.reports = db.reports.filter((r) => r.projectId !== projectId);
     db.decisions = db.decisions.filter((d) => d.projectId !== projectId);
     db.folders = db.folders.filter((f) => f.projectId !== projectId);
+    db.scheduleHistory = db.scheduleHistory?.filter(s => s.projectId !== projectId);
     db.files = db.files.filter((f) => f.projectId !== projectId);
     db.notifications = db.notifications.filter((n) => n.projectId !== projectId);
     db.auditEvents = db.auditEvents.filter((a) => a.projectId !== projectId);

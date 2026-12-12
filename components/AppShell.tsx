@@ -1,8 +1,9 @@
 'use client';
+import { reviewQueue, projectDestination } from '@/lib/workflow';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   LayoutDashboard,
   FolderKanban,
@@ -79,7 +80,7 @@ function getBreadcrumbs(
   projects: Array<{ id: string; title: string }>
 ): Array<{ label: string; href?: string }> {
   const crumbs: Array<{ label: string; href?: string }> = [];
-  if (pathname === '/') return [{ label: 'داشبورد مدیر پروژه' }];
+  if (pathname === '/') return [{ label: 'امروز' }];
 
   const parts = pathname.split('/').filter(Boolean);
   if (parts[0] === 'projects') {
@@ -146,8 +147,9 @@ function getBreadcrumbs(
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
+  const params = useSearchParams();
   const router = useRouter();
-  const { state, authStatus, loading, error, refresh, logout } = useJointwork();
+  const { state, can, authStatus, loading, error, refresh, logout } = useJointwork();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
@@ -224,29 +226,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [state]
   );
 
-  const isInsideProject = useMemo(() => {
-    const m = pathname.match(/^\/projects\/([^/]+)/);
-    return Boolean(m && m[1] !== 'new' && state?.projects.some((p) => p.id === m[1]));
-  }, [pathname, state?.projects]);
-
-  const activeProjectId = useMemo(() => {
-    const m = pathname.match(/^\/projects\/([^/]+)/);
-    if (m && m[1] !== 'new' && state?.projects.some((p) => p.id === m[1])) {
-      return m[1];
-    }
-    return state?.projects[0]?.id || '';
-  }, [pathname, state?.projects]);
-
-  const pendingApprovalsCount = useMemo(() => {
-    if (!state) return 0;
-    const decs = state.decisions.filter(
-      (d) => d.status === 'pending_review' && (!isInsideProject || d.projectId === activeProjectId)
-    ).length;
-    const reps = state.reports.filter(
-      (r) => r.status === 'pending_review' && (!isInsideProject || r.projectId === activeProjectId)
-    ).length;
-    return decs + reps;
-  }, [state, isInsideProject, activeProjectId]);
+  const urlId = pathname.match(/^\/projects\/([^/]+)/)?.[1] || params.get('projectId') ||
+    state?.reports.find(r => r.id === pathname.split('/')[2] && pathname.startsWith('/reports/'))?.projectId;
+  const activeProjectId = state?.projects.find(p => p.id === urlId)?.id || '';
+  const isInsideProject = !!activeProjectId;
+  const pendingApprovalsCount = state ? reviewQueue(state, activeProjectId).count : 0;
 
   const openDiscrepanciesCount = useMemo(
     () =>
@@ -257,7 +241,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   const projectHref = useCallback(
-    (subPath: string, fallback = '/projects/new') =>
+    (subPath: string, fallback = '/projects') =>
       activeProjectId ? `/projects/${activeProjectId}${subPath}` : fallback,
     [activeProjectId]
   );
@@ -268,8 +252,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         id: 'executive',
         title: 'میزکار اجرایی',
         items: [
-          { href: '/', label: 'داشبورد مدیر', icon: LayoutDashboard },
+          { href: activeProjectId ? '/?projectId='+activeProjectId : '/', label: 'امروز', icon: LayoutDashboard },
           { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
+          { href: '/research/evaluation', label: 'ارزیابی پژوهش', icon: ClipboardCheck, matchPrefix: '/research/evaluation' },
           {
             href: isInsideProject && activeProjectId ? `/approvals?projectId=${activeProjectId}` : '/approvals',
             label: 'بررسی و تأیید',
@@ -347,8 +332,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           },
         ],
       },
-    ],
-    [activeProjectId, isInsideProject, pendingApprovalsCount, openDiscrepanciesCount, projectHref]
+    ].map(group => ({...group, items: group.items.filter(item => {
+      if (!state?.projects.length) return ['/', '/workspace'].includes(item.href);
+      if (item.label === 'خرید، انبار و فاکتور') return state.projects.some(p => (!activeProjectId || activeProjectId === p.id) && (can(p.id, 'manage_procurement') || can(p.id,'verify_invoices')));
+      if (item.label === 'جلسات و مکالمات' && activeProjectId) return can(activeProjectId, 'access_meetings');
+      if (item.label === 'تاریخچهٔ تغییرات' && activeProjectId) return can(activeProjectId,'view_activity_logs') || can(activeProjectId,'approve_changes') || can(activeProjectId,'manage_roles');
+      return true;
+    })})).filter(group => group.items.length),
+    [activeProjectId, isInsideProject, pendingApprovalsCount, openDiscrepanciesCount, projectHref, state, can]
   );
 
   const flatNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
@@ -413,14 +404,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const handleProjectSwitch = (nextProjectId: string) => {
-    const match = pathname.match(/^\/projects\/[^/]+(\/.*)?$/);
-    if (match) {
-      router.push(`/projects/${nextProjectId}${match[1] || ''}`);
-    } else if (pathname === '/approvals') {
-      router.push(`/approvals?projectId=${nextProjectId}`);
-    } else {
-      router.push(`/projects/${nextProjectId}`);
-    }
+    const target = projectDestination(pathname, nextProjectId);
+    if ((target.endsWith('/procurement') && !can(nextProjectId,'manage_procurement') && !can(nextProjectId,'verify_invoices')) ||
+        (target.endsWith('/meetings') && !can(nextProjectId,'access_meetings')) ||
+        (target.endsWith('/audit') && !can(nextProjectId,'view_activity_logs') && !can(nextProjectId,'approve_changes') && !can(nextProjectId,'manage_roles'))) {
+      router.push('/projects/' + nextProjectId);
+    } else router.push(target);
   };
 
   const renderGroupedNav = (onNavigate?: () => void) => (
@@ -481,6 +470,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  if (pathname === '/activate') return <>{children}</>;
+
   if (authStatus === 'unauthenticated') {
     return (
       <>
@@ -522,6 +513,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onChange={(e) => handleProjectSwitch(e.target.value)}
               className="w-full rounded-lg bg-white/8 border border-white/12 px-2.5 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-[#2DD4BF]"
             >
+              {(!activeProjectId || pathname === '/approvals' || pathname === '/') && <option value="" className="text-slate-800">همهٔ پروژه‌ها</option>}
               {state.projects.map((p) => (
                 <option key={p.id} value={p.id} className="text-[#0F2537] bg-white">
                   {p.title}

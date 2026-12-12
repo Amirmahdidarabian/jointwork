@@ -6,6 +6,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Save, ArrowRight } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner, PageHeader } from '@/components/ui/JointworkPrimitives';
+import { getTeamParty, positionsForTeam, PROJECT_PARTIES, rolesForParty } from '@/lib/projectOrganization';
+import type { ProjectParty } from '@/lib/projectOrganization';
+import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
 import type { DisciplineKey, ProjectRole } from '@/lib/types';
 
 function UserFormContent() {
@@ -27,9 +30,13 @@ function UserFormContent() {
     primaryDiscipline?: DisciplineKey;
     teamId?: string;
     projectRole?: ProjectRole;
+    party?: ProjectParty;
+    positionTitle?: string;
   }>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [inviteUrl, setInviteUrl] = useState('');
+  const [createInvite, setCreateInvite] = useState(false);
 
   const activeProjectId = projectId || state?.projects[0]?.id || '';
   const projectTeams = useMemo(
@@ -56,17 +63,38 @@ function UserFormContent() {
   const jobTitle = draftOverrides.jobTitle ?? existingUser?.jobTitle ?? '';
   const primaryDiscipline =
     draftOverrides.primaryDiscipline ?? existingUser?.primaryDiscipline ?? 'architecture';
-  const teamId = draftOverrides.teamId ?? existingMembership?.teamId ?? projectTeams[0]?.id ?? '';
-  const projectRole =
-    draftOverrides.projectRole ?? existingMembership?.projectRole ?? 'team_member';
+  const savedTeam = projectTeams.find((team) => team.id === existingMembership?.teamId);
+  const party = draftOverrides.party ?? getTeamParty(savedTeam);
+  const eligibleTeams = projectTeams.filter((team) => getTeamParty(team) === party);
+  const teamId = draftOverrides.teamId ??
+    eligibleTeams.find((team) => team.id === existingMembership?.teamId)?.id ??
+    eligibleTeams.find((team) => team.discipline === primaryDiscipline)?.id ??
+    eligibleTeams[0]?.id ?? '';
+  const positions = positionsForTeam(eligibleTeams.find((team) => team.id === teamId));
+  const positionTitle = draftOverrides.positionTitle ?? existingMembership?.positionTitle ?? '';
+  const roles = rolesForParty(party);
+  const selectedRole = draftOverrides.projectRole ?? existingMembership?.projectRole;
+  const projectRole = selectedRole && roles.includes(selectedRole)
+    ? selectedRole : party === 'contractor' ? 'team_member' : roles[0];
+
+  const generateInvitation = async (userId: string) => {
+    const response = await apiFetch('/api/teams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'invite_user', userId, projectId: activeProjectId }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.path) throw new Error(result.error || 'خطا در ایجاد دعوت‌نامه');
+    setInviteUrl(new URL(result.path, window.location.origin).href);
+  };
 
   if (!state) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!fullName.trim() || !jobTitle.trim()) {
-      setError('نام کامل و عنوان شغلی تخصصی الزامی است.');
+    if (!fullName.trim() || !(jobTitle.trim() || positionTitle.trim()) || (activeProjectId && !teamId)) {
+      setError('نام و سمت شغلی را وارد کنید و برای عضویت، تیم را انتخاب کنید.');
       return;
     }
     setSaving(true);
@@ -81,17 +109,24 @@ function UserFormContent() {
           fullName: fullName.trim(),
           email: email.trim(),
           phone: phone.trim(),
-          jobTitle: jobTitle.trim(),
+          jobTitle: jobTitle.trim() || positionTitle.trim(),
+          positionTitle,
           primaryDiscipline,
-          teamId: teamId || projectTeams[0]?.id || '',
+          teamId,
           projectRole,
         }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; user?: { id: string } };
       if (!res.ok) throw new Error(json.error || 'خطا در ذخیره اطلاعات کاربر');
       await refresh();
       showToast('اطلاعات کاربر و عضویت پروژه ذخیره شد.');
-      router.push('/teams');
+      if (createInvite && activeProjectId && json.user) {
+        setSelectedUserId(json.user.id);
+        setMode('edit');
+        await generateInvitation(json.user.id);
+      } else {
+        router.push('/teams');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا');
     } finally {
@@ -269,7 +304,7 @@ function UserFormContent() {
                 value={activeProjectId}
                 onChange={(e) => {
                   setProjectId(e.target.value);
-                  setDraftOverrides((p) => ({ ...p, teamId: undefined, projectRole: undefined }));
+                  setDraftOverrides((p) => ({ ...p, party: undefined, teamId: undefined, projectRole: undefined, positionTitle: '' }));
                 }}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >
@@ -282,16 +317,23 @@ function UserFormContent() {
             </div>
 
             <div>
+              <label htmlFor="mem-party" className="block text-xs font-semibold text-slate-700 mb-1.5">طرف پروژه</label>
+              <select id="mem-party" value={party} className="w-full rounded-lg border bg-white p-2 text-sm"
+                onChange={(e) => setDraftOverrides((prev) => ({ ...prev, party: e.target.value as ProjectParty, teamId: undefined, projectRole: undefined, positionTitle: '' }))}>
+                {PROJECT_PARTIES.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+              </select>
+            </div>
+            <div>
               <label htmlFor="mem-team" className="block text-xs font-semibold text-slate-700 mb-1.5">
                 تیم تخصصی پروژه
               </label>
               <select
                 id="mem-team"
                 value={teamId}
-                onChange={(e) => setDraftOverrides((p) => ({ ...p, teamId: e.target.value }))}
+                onChange={(e) => setDraftOverrides((p) => ({ ...p, teamId: e.target.value, positionTitle: '' }))}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >
-                {projectTeams.map((t) => (
+                {eligibleTeams.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
                   </option>
@@ -311,12 +353,24 @@ function UserFormContent() {
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >
-                <option value="project_manager">مدیر پروژه</option>
-                <option value="team_lead">سرپرست تیم</option>
-                <option value="team_member">عضو تیم</option>
+                {roles.map((role) => <option key={role} value={role}>{PROJECT_ROLE_LABELS[role]}</option>)}
               </select>
             </div>
+            <label className="block text-xs font-semibold text-slate-700">سمت در چارت سازمانی
+              <input list="project-positions" value={positionTitle} className="mt-1 block w-full rounded-lg border p-2 text-sm"
+                onChange={(e) => setDraftOverrides((prev) => ({ ...prev, positionTitle: e.target.value }))} placeholder="انتخاب یا جست‌وجوی سمت" />
+              <datalist id="project-positions">{positions.map((position) => <option key={position} value={position} />)}</datalist>
+            </label>
           </div>
+          {activeProjectId && <label className="mt-4 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={createInvite} onChange={(e) => setCreateInvite(e.target.checked)} />
+            بعد از ذخیره، لینک دعوت بساز
+          </label>}
+          {inviteUrl && <div className="mt-3 rounded-lg bg-teal-50 p-3 text-sm">
+            <label className="block">پیوند دعوت، معتبر تا ۴۸ ساعت
+              <input readOnly dir="ltr" className="mt-1 w-full rounded border bg-white p-2" value={inviteUrl} onFocus={(e) => e.target.select()} />
+            </label>
+          </div>}
         </div>
 
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">

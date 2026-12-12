@@ -351,7 +351,10 @@ export async function POST(req: NextRequest) {
           });
         }
       }
-      const relatedReports = auth.db.reports.filter((r) => r.projectId === body.projectId).slice(0, 3);
+      const confirmed = auth.db.delayInvestigations.find(d => d.taskId === task.id && d.projectId === task.projectId)?.linkedReportIds ?? [];
+      const relatedReports = auth.db.reports.filter(r => r.projectId === task.projectId &&
+        (task.sourceReportId === r.id || confirmed.includes(r.id) || auth.db.decisions.some(d =>
+          d.projectId === task.projectId && d.reportId === r.id && d.appliedTaskId === task.id)));
       for (const rep of relatedReports) {
         evidenceItems.push({
           sourceType: 'report',

@@ -39,6 +39,7 @@ export function DelayInvestigationView({
 }) {
   const { state, getUser, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
+  const [links, setLinks] = useState<Record<string,string[]>>({});
   const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId || '');
   const [causeSummary, setCauseSummary] = useState('');
   const [responsibleUserId, setResponsibleUserId] = useState('');
@@ -126,7 +127,10 @@ export function DelayInvestigationView({
   );
 
   // Related reports & observed app events
-  const relatedReports = state.reports.filter((r) => r.projectId === projectId).slice(0, 4);
+  const confirmed = links[effectiveTask.id] ?? investigation?.linkedReportIds ?? [];
+  const reports = state.reports.filter(r => r.projectId === projectId);
+  const relatedReports = reports.filter(r => r.id === effectiveTask.sourceReportId ||
+    state.decisions.some(d => d.projectId === projectId && d.reportId === r.id && d.appliedTaskId === effectiveTask.id));
   const relatedEvents = state.activityEvents.filter(
     (ev) =>
       ev.projectId === projectId &&
@@ -181,6 +185,7 @@ export function DelayInvestigationView({
           responsibleUserId: activeUnknown ? null : activeResponsible || null,
           isUnknownCause: activeUnknown,
           confirm,
+          linkedReportIds: confirmed,
           linkedActivityIds: relatedEvents.map((e) => e.id),
         }),
       });
@@ -425,11 +430,20 @@ export function DelayInvestigationView({
               </div>
             )}
 
+            <details className="mt-3 space-y-2 text-sm">
+              <summary className="cursor-pointer py-2">شواهد احتمالی · {confirmed.length} گزارش انتخابی بازبین</summary>
+              {reports.filter(r => !relatedReports.includes(r)).map(r => <div key={r.id} className="flex gap-2">
+                <input type="checkbox" aria-label={'تأیید ارتباط ' + r.title} checked={confirmed.includes(r.id)}
+                  onChange={e => setLinks({...links, [effectiveTask.id]:e.target.checked ? [...confirmed,r.id] : confirmed.filter(id => id !== r.id)})}/>
+                <Link className="text-teal-800 underline" href={`/reports/${r.id}`} target="_blank">{r.title}</Link>
+              </div>)}
+              <p className="text-xs">ارتباط گزارش‌های انتخابی با ذخیرهٔ بررسی ثبت می‌شود.</p>
+            </details>
             {relatedReports.length > 0 && (
               <div className="pt-2 border-t border-slate-100 space-y-1.5">
                 <div className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5" />
-                  <span>گزارش‌های مرتبط پروژه</span>
+                  <span>گزارش‌های دارای پیوند مستقیم</span>
                 </div>
                 {relatedReports.map((rep) => (
                   <Link

@@ -1,17 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
-import { getAccessibleProjects } from '@/lib/rbac';
+import { visibleNotifications } from '@/lib/rbac';
 
 export async function GET(req: NextRequest) {
   const auth = requireAuth(req);
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
-  const accessibleIds = new Set(getAccessibleProjects(auth.db, auth.user.id).map((p) => p.id));
-  const notifications = auth.db.notifications.filter(
-    (n) => n.userId === auth.user.id && (!n.projectId || accessibleIds.has(n.projectId))
-  );
+  const notifications = visibleNotifications(auth.db, auth.user.id);
   return NextResponse.json({ notifications });
 }
 

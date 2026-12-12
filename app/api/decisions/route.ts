@@ -1,3 +1,4 @@
+import { canExecuteTask } from '@/lib/rbac';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
@@ -34,6 +35,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
 
+  if ((body.proposedAssigneeId && !canExecuteTask(access.db, body.proposedAssigneeId, body.projectId)) ||
+      (body.reportId && !access.db.reports.some(r => r.id === body.reportId && r.projectId === body.projectId)) ||
+      (body.reportId && body.scheduleSpec && body.impactType !== 'schedule')) {
+    return NextResponse.json({error: 'مسئول، گزارش یا نوع اثر معتبر نیست.'}, {status: 400});
+  }
   const created = await mutateDatabase((db) => {
     const now = new Date().toISOString();
     const num = db.decisions.length + 11;
@@ -113,6 +119,13 @@ export async function PATCH(req: NextRequest) {
     const decision = db.decisions.find((d) => d.id === body.id && d.projectId === body.projectId);
     if (!decision) return { ok: false as const, error: 'تصمیم یافت نشد.', status: 404 };
 
+    if (body.action === 'resubmit' && (decision.createdBy !== access.user.id || decision.status !== 'needs_revision')) {
+      return {ok:false as const,status:409,error:'فقط نویسنده می‌تواند درخواست برگشتی را دوباره ارسال کند.'};
+    }
+    if (body.scheduleSpec && (decision.reportId && decision.impactType !== 'schedule' ||
+        body.action !== 'resubmit' || decision.createdBy !== access.user.id || decision.status !== 'needs_revision')) {
+      return {ok:false as const, status:409, error:'تغییر برنامه فقط هنگام اصلاح درخواست زمان‌بندی مجاز است.'};
+    }
     if (body.scheduleSpec) decision.scheduleSpec = body.scheduleSpec;
     if (body.linkedEstimateId !== undefined) decision.linkedEstimateId = body.linkedEstimateId;
 

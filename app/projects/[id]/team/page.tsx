@@ -35,7 +35,7 @@ const DISCIPLINE_LABELS: Record<DisciplineKey, string> = {
 };
 
 const DISCIPLINES: DisciplineKey[] = ['architecture', 'civil', 'mep', 'electrical'];
-const ROLES: ProjectRole[] = ['project_manager', 'team_lead', 'team_member'];
+import { getTeamParty, rolesForParty, positionsForTeam } from '@/lib/projectOrganization';
 
 export default function ProjectTeamPage() {
   const params = useParams();
@@ -129,6 +129,11 @@ export default function ProjectTeamPage() {
     );
   }
 
+  const teamRoles = (id: string) => rolesForParty(getTeamParty(projectTeams.find(t => t.id === id)));
+  const roleForTeam = (id: string, requested: ProjectRole): ProjectRole => {
+    const allowed = teamRoles(id);
+    return allowed.includes(requested) ? requested : allowed.includes('team_member') ? 'team_member' : allowed[0];
+  };
   const canManageMembers = can(projectId, 'manage_members');
 
   const totalWeeklyCapacity = projectMemberDetails.reduce(
@@ -139,7 +144,7 @@ export default function ProjectTeamPage() {
 
   const getDefaultTeamForUser = (discipline: DisciplineKey) => {
     return (
-      projectTeams.find((t) => t.discipline === discipline)?.id ||
+      projectTeams.find((t) => getTeamParty(t) === 'contractor' && t.discipline === discipline)?.id ||
       projectTeams[0]?.id ||
       ''
     );
@@ -224,7 +229,8 @@ export default function ProjectTeamPage() {
           phone: newPhone.trim() || undefined,
           primaryDiscipline: newDiscipline,
           weeklyCapacityHours: newCapacity,
-          projectRole: newProjectRole,
+          projectRole: roleForTeam(newTeamId || getDefaultTeamForUser(newDiscipline), newProjectRole),
+          positionTitle: newJobTitle.trim(),
           teamId: newTeamId || getDefaultTeamForUser(newDiscipline),
         }),
       });
@@ -282,6 +288,7 @@ export default function ProjectTeamPage() {
       />
 
       <ProjectSubNav projectId={projectId} />
+      <Link href={`/projects/${projectId}/team/responsibilities`} className="inline-flex rounded-lg border bg-white px-3 py-2 text-sm text-teal-800">جدول مسئولیت و ارجاع</Link>
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
@@ -410,7 +417,7 @@ export default function ProjectTeamPage() {
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-[#0F2537] disabled:bg-slate-50"
                       >
-                        {ROLES.map((r) => (
+                        {teamRoles(membership.teamId).map((r) => (
                           <option key={r} value={r}>
                             {PROJECT_ROLE_LABELS[r]}
                           </option>
@@ -425,14 +432,14 @@ export default function ProjectTeamPage() {
                           onChange={(e) =>
                             void handleUpsertMembership(
                               user.id,
-                              membership.projectRole,
+                              roleForTeam(e.target.value, membership.projectRole),
                               e.target.value,
                               false
                             )
                           }
                           className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 disabled:bg-slate-50 max-w-[140px]"
                         >
-                          {projectTeams.map((t) => (
+                          {projectTeams.filter(t => teamRoles(t.id).includes(membership.projectRole)).map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.name}
                             </option>
@@ -532,9 +539,10 @@ export default function ProjectTeamPage() {
             ) : (
               filteredBankUsers.map((u) => {
                 const isMember = memberUserIds.has(u.id);
-                const selectedRole = pendingRoleByUser[u.id] || 'team_member';
+
                 const selectedTeam =
                   pendingTeamByUser[u.id] || getDefaultTeamForUser(u.primaryDiscipline);
+                const selectedRole = roleForTeam(selectedTeam, pendingRoleByUser[u.id] || 'team_member');
                 const skill = skillByUser.get(u.id);
                 const isBusy = busyUserId === u.id;
 
@@ -587,7 +595,7 @@ export default function ProjectTeamPage() {
                           }
                           className="flex-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] text-[#0F2537]"
                         >
-                          {ROLES.map((r) => (
+                          {teamRoles(selectedTeam).map((r) => (
                             <option key={r} value={r}>
                               {PROJECT_ROLE_LABELS[r]}
                             </option>
@@ -691,7 +699,7 @@ export default function ProjectTeamPage() {
                     id="np-job"
                     type="text"
                     required
-                    value={newJobTitle}
+                    list="team-positions" value={newJobTitle}
                     onChange={(e) => setNewJobTitle(e.target.value)}
                     placeholder="مثلاً: مهندس ناظر سازه"
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#0E7C7B]"
@@ -733,16 +741,17 @@ export default function ProjectTeamPage() {
                   />
                 </div>
                 <div>
+                  <datalist id="team-positions">{positionsForTeam(projectTeams.find(t => t.id === newTeamId)).map(p => <option value={p} key={p}/>)}</datalist>
                   <label htmlFor="np-role" className="block text-xs font-semibold text-[#0F2537] mb-1">
                     نقش در این پروژه
                   </label>
                   <select
                     id="np-role"
-                    value={newProjectRole}
+                    value={roleForTeam(newTeamId, newProjectRole)}
                     onChange={(e) => setNewProjectRole(e.target.value as ProjectRole)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs"
                   >
-                    {ROLES.map((r) => (
+                    {teamRoles(newTeamId).map((r) => (
                       <option key={r} value={r}>
                         {PROJECT_ROLE_LABELS[r]}
                       </option>

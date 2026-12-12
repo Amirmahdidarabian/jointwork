@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { useJointwork } from '@/components/JointworkProvider';
 import { usePathname } from 'next/navigation';
 import {
   AlertTriangle,
@@ -132,42 +133,29 @@ export function PageHeader({
 
 export function ProjectSubNav({ projectId }: { projectId: string }) {
   const pathname = usePathname() || '';
-  const tabs = [
-    { href: `/projects/${projectId}`, label: 'نمای کلی', exact: true },
-    { href: `/projects/${projectId}/team`, label: 'تیم و اعضای پروژه' },
-    { href: `/projects/${projectId}/tasks`, label: 'کارها و فازها' },
-    { href: `/projects/${projectId}/gantt`, label: 'نمودار گانت' },
-    { href: `/projects/${projectId}/procurement`, label: 'کنترل خرید و مصالح' },
-    { href: `/projects/${projectId}/bim`, label: 'نمایشگر BIM' },
-    { href: `/projects/${projectId}/meetings`, label: 'جلسات' },
-    { href: `/projects/${projectId}/reports`, label: 'گزارش‌ها' },
-    { href: `/projects/${projectId}/decisions`, label: 'تصمیم‌ها و تغییرات' },
-    { href: `/projects/${projectId}/files`, label: 'فایل‌ها و اسناد' },
-    { href: `/projects/${projectId}/audit`, label: 'تاریخچه' },
+  const { can } = useJointwork();
+  const [open, setOpen] = React.useState<number | null>(null);
+  const base = '/projects/' + projectId;
+  const groups: [string, [string, string, boolean?][]][] = [
+    ['امروز', [['خانهٔ من','/?projectId=' + projectId], ['کارتابل','/workspace'], ['بررسی و تأیید','/approvals?projectId=' + projectId], ['اعلان‌ها','/notifications']]],
+    ['پروژه', [['نمای کلی',base],['تیم و اعضا',base+'/team'],['چارت سازمانی',base+'/organization'],['جدول مسئولیت',base+'/team/responsibilities',can(projectId,'approve_changes')]]],
+    ['ثبت', [['گزارش','/reports/new?projectId='+projectId], ['جلسه یا صوت',base+'/meetings/record',can(projectId,'access_meetings')],['درخواست تغییر',base+'/decisions/new'], ['کار جدید',base+'/tasks/new',can(projectId,'assign_tasks')],['چت','/chat']]],
+    ['برنامه و اجرا', [['کارها و فازها',base+'/tasks'],['نمودار گانت',base+'/gantt'],['خرید و مصالح',base+'/procurement',can(projectId,'manage_procurement') || can(projectId,'verify_invoices')],['علت تأخیر','/delay',can(projectId,'view_activity_logs')]]],
+    ['پرونده‌ها', [['تصمیم‌ها و تغییرات',base+'/decisions'],['جلسات',base+'/meetings',can(projectId,'access_meetings')],['گزارش‌ها',base+'/reports'],['فایل‌ها و اسناد',base+'/files'],['نمایشگر BIM',base+'/bim'],['تاریخچه',base+'/audit',can(projectId,'view_activity_logs') || can(projectId,'manage_roles') || can(projectId,'approve_changes')]]],
   ];
-
-  return (
-    <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 mb-5 pb-0.5">
-      {tabs.map((tab) => {
-        const active = tab.exact
-          ? pathname === tab.href
-          : pathname === tab.href || pathname.startsWith(`${tab.href}/`);
-        return (
-          <Link
-            key={tab.href}
-            href={tab.href}
-            className={`px-3.5 py-2.5 text-xs sm:text-[13px] font-medium whitespace-nowrap border-b-2 transition-colors ${
-              active
-                ? 'border-[#0E7C7B] text-[#0E7C7B] font-semibold'
-                : 'border-transparent text-slate-600 hover:text-[#0F2537]'
-            }`}
-          >
-            {tab.label}
-          </Link>
-        );
-      })}
+  const active = groups.findIndex(([,links]) => links.some(([,url]) => url === pathname));
+  return <nav aria-label="بخش‌های پروژه" className="mb-4 rounded-xl border border-slate-200 bg-white p-1">
+    <div className="grid grid-cols-[1fr_1fr_.8fr_1.6fr_1.35fr] sm:grid-cols-5">
+      {groups.map(([label], i) => <button key={label} type="button" aria-expanded={open === i}
+        onClick={() => setOpen(open === i ? null : i)}
+        className={`min-h-11 rounded-lg px-0.5 text-[11px] font-bold sm:text-sm ${open === i ? 'bg-teal-800 text-white' : active === i ? 'bg-teal-50 text-teal-900' : 'text-slate-700 hover:bg-slate-100'}`}>{label}</button>)}
     </div>
-  );
+    {open !== null && <div className="mt-1 flex flex-wrap gap-1 border-t p-1">
+      {groups[open][1].filter(([, ,visible]) => visible !== false).map(([name,href]) =>
+        <Link key={href} href={href} onClick={() => setOpen(null)} aria-current={pathname === href ? 'page' : undefined}
+          className="rounded-lg px-3 py-3 text-xs text-teal-900 hover:bg-teal-50 aria-[current=page]:bg-teal-50">{name}</Link>)}
+    </div>}
+  </nav>;
 }
 
 export function EmptyState({

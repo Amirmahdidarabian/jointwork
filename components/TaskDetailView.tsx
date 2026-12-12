@@ -1,4 +1,6 @@
 'use client';
+import { canExecuteTask } from '@/lib/rbac';
+
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -104,6 +106,8 @@ export function TaskDetailView({
   // Capacity-aware recommendations
   const [recommendations, setRecommendations] = useState<AssigneeRecommendation[]>([]);
 
+  const [returnReason,setReturnReason] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -111,6 +115,7 @@ export function TaskDetailView({
   const parsedEstHours = estimatedHours.trim() === '' ? null : Number(estimatedHours);
 
   useEffect(() => {
+    if (!can(projectId, 'assign_tasks')) return;
     let active = true;
     const url = `/api/tasks?projectId=${encodeURIComponent(projectId)}&recommend=1&discipline=${discipline}&startDate=${startDate}&endDate=${computedEndDate}&estimatedHours=${parsedEstHours ?? 16}${
       existingTask?.id ? `&excludeTaskId=${existingTask.id}` : ''
@@ -126,7 +131,7 @@ export function TaskDetailView({
     return () => {
       active = false;
     };
-  }, [apiFetch, projectId, discipline, startDate, computedEndDate, parsedEstHours, existingTask?.id]);
+  }, [can, apiFetch, projectId, discipline, startDate, computedEndDate, parsedEstHours, existingTask?.id]);
 
   if (!state || !project) return null;
 
@@ -256,6 +261,7 @@ export function TaskDetailView({
             ? 'جزئیات فعالیت ذخیره شد.'
             : 'فعالیت جدید ثبت شد.'
       );
+      setStatus(data.task.status); setProgress(data.task.progress);
       if (!existingTask) {
         router.push(`/projects/${projectId}/tasks/${data.task.id}`);
       }
@@ -300,8 +306,71 @@ export function TaskDetailView({
     }
   };
 
+  const reviewDelivery = async (reviewDelivery:'accept'|'return') => {
+    if (!existingTask) return;
+    setSaving(true);setErr(null);
+    try {
+      const response = await apiFetch('/api/tasks',{method:'PATCH',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({id:existingTask.id,projectId,reviewDelivery,
+          blockerNote:reviewDelivery === 'return' ? returnReason : undefined})});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      setStatus(result.task.status);setProgress(result.task.progress);setBlockerNote(result.task.blockerNote || '');
+      await refresh();
+      showToast(reviewDelivery === 'accept' ? 'تحویل تأیید شد.' : 'برای اصلاح به مجری برگشت.');
+    } catch (e) {setErr(e instanceof Error ? e.message : 'ثبت نتیجه انجام نشد.');}
+    finally {setSaving(false);}
+  };
+  const origin = existingTask?.sourceDecisionId && state.designInbox?.find(c =>
+    c.projectId === projectId && c.decisionId === existingTask.sourceDecisionId);
+  const sourceLinks = existingTask && <div className="flex flex-wrap gap-3 text-sm text-teal-800 underline">
+    {state.files.filter(f => f.projectId === projectId).flatMap(f => f.versions.filter(v => v.taskIds?.includes(existingTask.id)).map(v =>
+      <a key={f.id+':'+v.version} href={`/api/files/${f.id}?version=${v.version}&inline=1`} target="_blank" rel="noreferrer">{f.name} · نسخهٔ {v.version}</a>))}
+    {origin && <Link href={`/projects/${projectId}/decisions/${origin.id}`}>پرونده، شاهد و نسخهٔ نقشه</Link>}
+    {existingTask.sourceReportId && <Link href={`/reports/${existingTask.sourceReportId}`}>گزارش مبدأ</Link>}
+    {existingTask.sourceMeetingId && can(projectId,'access_meetings') && <Link href={`/projects/${projectId}/meetings/${existingTask.sourceMeetingId}`}>جلسه</Link>}
+    <Link href={`/projects/${projectId}/gantt`}>برنامه</Link>
+  </div>;
+  if (existingTask && !canAssign && !canApproveCompletion && !expanded) {
+    const locked = saving || !canEditProgress || status === 'completed' || status === 'pending_review';
+    return <div className="mx-auto max-w-2xl space-y-3">
+      <ProjectSubNav projectId={projectId} />
+      <article className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap justify-between gap-2 text-sm text-teal-800"><span>{project.title}</span><span>{TASK_STATUS_META[status].label}</span></div>
+        <h1 className="text-lg font-bold">{title}</h1>
+        <p className="text-sm">{origin && origin.location || existingTask.workPackage || projectPhases.find(p => p.id === phaseId)?.title} · تحویل {formatJalaliShort(existingTask.endDate)} {isLocked && '· تاریخ قفل است'}</p>
+        <p className="whitespace-pre-wrap text-sm leading-7">{description}</p>
+        {sourceLinks}
+        {err && <ErrorBanner message={err}/>}
+        {subtasks.map((s,i) => <label className="flex gap-2 text-sm" key={s.id}>
+          <input type="checkbox" checked={s.completed} disabled={locked} onChange={e => setSubtasks(subtasks.map((a,j) => i === j ? {...a,completed:e.target.checked} : a))}/>{s.title}</label>)}
+        <label className="block text-sm">پیشرفت · {toPersianDigits(progress)}٪
+          <input className="mt-2 block w-full accent-teal-700" type="range" min={0} max={100} disabled={locked} value={progress}
+            onChange={e => {setProgress(+e.target.value);setStatus(+e.target.value ? 'in_progress' : 'not_started');}}/></label>
+        <details open={!!blockerNote}><summary className="cursor-pointer py-2 text-sm font-bold">ثبت مانع</summary>
+          <textarea aria-label="شرح مانع" className="w-full rounded-lg border p-2 text-sm" disabled={locked} value={blockerNote} onChange={e => setBlockerNote(e.target.value)}/></details>
+        <label className="block text-sm">توضیح تحویل<textarea className="mt-1 w-full rounded-lg border p-2" value={completionNote} disabled={locked} onChange={e => setCompletionNote(e.target.value)}/></label>
+        {!locked && <div className="grid grid-cols-2 gap-2 text-sm">
+          <button className="rounded-lg border py-3" disabled={saving} onClick={() => void handleSave()}>ذخیرهٔ پیشرفت و مانع</button>
+          <button className="rounded-lg bg-teal-800 py-3 text-white" disabled={saving} onClick={() => void handleSave(true)}>ارسال برای تأیید</button>
+        </div>}
+        <button className="py-2 text-sm text-teal-800" onClick={() => setExpanded(true)}>مشاهدهٔ همهٔ جزئیات</button>
+      </article>
+    </div>;
+  }
   return (
     <div>
+      {canApproveCompletion && existingTask?.status === 'pending_review' && <section className="mb-4 space-y-2 rounded-xl border bg-white p-4 text-sm">
+        <h2 className="font-bold">بررسی تحویل · {existingTask.title}</h2>
+        <p>{getUser(existingTask.assigneeId)?.fullName} · {existingTask.completionNote || 'بدون توضیح تحویل'}</p>
+        <div className="flex flex-wrap gap-2">
+          <button className="rounded-lg bg-teal-800 px-4 py-3 text-white" disabled={saving} onClick={() => void reviewDelivery('accept')}>تأیید تحویل</button>
+          <input className="min-w-0 flex-1 rounded-lg border p-2" placeholder="دلیل برگشت" aria-label="دلیل برگشت" value={returnReason} onChange={e=>setReturnReason(e.target.value)}/>
+          <button className="rounded-lg border px-4 py-3 disabled:opacity-50" disabled={saving || !returnReason.trim()} onClick={() => void reviewDelivery('return')}>بازگشت برای اصلاح</button>
+        </div>
+      </section>}
+      {expanded && <button className="mb-3 text-sm text-teal-800" onClick={() => setExpanded(false)}>بازگشت به فرم کوتاه</button>}
+      {sourceLinks}
       <ProjectSubNav projectId={projectId} />
 
       <PageHeader
@@ -557,7 +626,7 @@ export function TaskDetailView({
                 >
                   <option value="">— تعیین‌نشده —</option>
                   {state.memberships
-                    .filter((m) => m.projectId === projectId)
+                    .filter((m) => m.projectId === projectId && canExecuteTask(state, m.userId, projectId))
                     .map((m) => {
                       const u = getUser(m.userId);
                       return u ? (

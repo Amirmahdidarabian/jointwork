@@ -1,5 +1,7 @@
 'use client';
 
+import { MeetingDrafts } from '@/components/design/MeetingDrafts';
+
 import React, { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -196,7 +198,7 @@ export default function MeetingDetailPage() {
     <div className="space-y-6">
       <PageHeader
         title={`متن و تحلیل صورت‌جلسه · ${meeting.title}`}
-        subtitle={`${project.title} · ثبت‌شده در ${formatJalaliDateTime(meeting.recordedAt)} · مدت: ${formatSecondsPersian(meeting.durationSec)}`}
+        subtitle={`${project.title} · زمان برگزاری ${formatJalaliDateTime(meeting.recordedAt)} · مدت: ${formatSecondsPersian(meeting.durationSec)}`}
         actions={
           <>
             <button
@@ -222,6 +224,8 @@ export default function MeetingDetailPage() {
       <ProjectSubNav projectId={projectId} />
 
       {error && <ErrorBanner message={error} />}
+
+      <MeetingDrafts meeting={meeting} seekTo={seekTo} />
 
       {/* Audio Player & AI Triggers */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -309,6 +313,7 @@ export default function MeetingDetailPage() {
                 {meeting.transcriptSegments.map((seg) => (
                   <div
                     key={seg.id}
+                    id={`segment-${seg.id}`}
                     className="p-3.5 rounded-xl border border-slate-200 hover:border-[#0E7C7B]/60 space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
@@ -359,6 +364,9 @@ export default function MeetingDetailPage() {
                       )}
                     </div>
                     <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">{seg.text}</p>
+                    <Link className="inline-block text-xs font-medium text-teal-800 hover:underline" href={`/projects/${projectId}/decisions/new?${new URLSearchParams({ meetingId: meeting.id, segmentId: seg.id })}`}>
+                      ثبت پرونده با شاهد این بند
+                    </Link>
                   </div>
                 ))}
               </div>

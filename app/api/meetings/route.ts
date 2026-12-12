@@ -14,6 +14,13 @@ import type { MeetingRecord, MeetingSourceType } from '@/lib/types';
 
 const MAX_MEETING_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
 
+function parseRecordedAt(input: unknown) {
+  if (input == null || input === '') return new Date().toISOString();
+  if (typeof input !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(input)) return null;
+  const timestamp = Date.parse(input);
+  return Number.isFinite(timestamp) && timestamp <= Date.now() ? new Date(timestamp).toISOString() : null;
+}
+
 export async function POST(req: NextRequest) {
   const contentType = req.headers.get('content-type') || '';
 
@@ -47,6 +54,8 @@ export async function POST(req: NextRequest) {
       if (!projectId || !title) {
         return NextResponse.json({ error: 'پروژه و عنوان جلسه الزامی است.' }, { status: 400 });
       }
+      const recordedAt = parseRecordedAt(parsed.fields.recordedAt);
+      if (!recordedAt) return NextResponse.json({ error: 'زمان جلسه معتبر نیست.' }, { status: 400 });
       const access = requireProjectAccess(req, projectId, 'access_meetings', auth.db);
       if ('errorStatus' in access) {
         return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
@@ -82,7 +91,7 @@ export async function POST(req: NextRequest) {
           title,
           sourceType,
           status: 'uploaded',
-          recordedAt: now,
+          recordedAt,
           durationSec,
           uploadedBy: access.user.id,
           audioFileId,
@@ -125,6 +134,7 @@ export async function POST(req: NextRequest) {
     title?: string;
     sourceType?: MeetingSourceType;
     durationSec?: number;
+    recordedAt?: string;
   };
   if (!body.projectId || !body.title?.trim()) {
     return NextResponse.json({ error: 'پروژه و عنوان جلسه الزامی است.' }, { status: 400 });
@@ -134,15 +144,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
 
+  const recordedAt = parseRecordedAt(body.recordedAt);
+  if (!recordedAt) return NextResponse.json({ error: 'زمان جلسه معتبر نیست.' }, { status: 400 });
   const meeting = await mutateDatabase((db) => {
-    const now = new Date().toISOString();
     const rec: MeetingRecord = {
       id: `mtg_${Date.now()}`,
       projectId: body.projectId!,
       title: body.title!.trim(),
       sourceType: body.sourceType || 'in_person_recording',
       status: 'uploaded',
-      recordedAt: now,
+      recordedAt,
       durationSec: resolveMeetingDurationSec({ clientDurationSec: body.durationSec }),
       uploadedBy: access.user.id,
       audioFileId: 'aud_sample_1.wav',

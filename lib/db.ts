@@ -1,3 +1,4 @@
+import { organizationTeams } from './projectOrganization';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -332,6 +333,10 @@ function hydrateMissingCollections(
   const hydrated: DatabaseState = {
     ...base,
     ...raw,
+    teams: [
+      ...(raw.teams ?? base.teams),
+      ...projects.flatMap((project) => organizationTeams(project.id, raw.teams ?? base.teams)),
+    ],
     rubrics: raw.rubrics && raw.rubrics.length > 0 ? raw.rubrics : base.rubrics,
     scoreRevisions: raw.scoreRevisions ?? base.scoreRevisions,
     purchases: raw.purchases ?? base.purchases,
@@ -478,13 +483,25 @@ export function mutateDatabaseAtPath<T>(
   });
 }
 
+// A snapshot starts when the version was actually seen. Never backdate a current plan.
+export function captureSchedule(db: DatabaseState, now = new Date().toISOString()) {
+  const history = db.scheduleHistory ??= [];
+  for (const project of db.projects) {
+    if (history.some(s => s.projectId === project.id && s.version === project.scheduleVersion)) continue;
+    history.push({projectId:project.id, version:project.scheduleVersion, capturedAt:now,
+      tasks:db.tasks.filter(t => t.projectId === project.id).map(({id,title}) => ({id,title}))});
+  }
+}
+
 export function mutateDatabase<T>(fn: (db: DatabaseState) => T | Promise<T>): Promise<T> {
   const prev = globalForLocks.__jwDbQueue ?? Promise.resolve();
   const next = prev.then(async () => {
     ensureStorageDirs();
     return withFileLock(LOCK_PATH, async () => {
       const db = readDatabase();
+      captureSchedule(db);
       const result = await fn(db);
+      captureSchedule(db);
       writeDatabaseAtomic(db);
       return result;
     });

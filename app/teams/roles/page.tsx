@@ -13,7 +13,7 @@ import {
 } from '@/lib/rbac';
 import type { PermissionKey, ProjectRole } from '@/lib/types';
 
-const ROLES: ProjectRole[] = ['project_manager', 'team_lead', 'team_member'];
+const ROLES: Exclude<ProjectRole, 'client' | 'partner'>[] = ['project_manager', 'team_lead', 'team_member'];
 
 export default function RolesAndPermissionsPage() {
   const { state, can, apiFetch, refresh, showToast } = useJointwork();

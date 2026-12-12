@@ -1,4 +1,6 @@
 'use client';
+import { canExecuteTask } from '@/lib/rbac';
+
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -47,7 +49,7 @@ export function ReportDetailView({
   // Linked decision/change item creation right inside Screen 19
   const [decTitle, setDecTitle] = useState('');
   const [decReason, setDecReason] = useState('');
-  const [decImpact, setDecImpact] = useState<DecisionImpactType>('schedule');
+  const [decImpact, setDecImpact] = useState<DecisionImpactType>('design');
   const [decAffectedTaskId, setDecAffectedTaskId] = useState('');
   const [decDeltaDays, setDecDeltaDays] = useState(2);
   const [decAssigneeId, setDecAssigneeId] = useState('');
@@ -78,7 +80,7 @@ export function ReportDetailView({
     (s) => s.id === existingReport?.sourceSegmentId
   );
 
-  const handleSaveDraft = async (e?: React.FormEvent) => {
+  const handleSaveDraft = async (e?: React.FormEvent, sendNow = false) => {
     e?.preventDefault();
     setError(null);
     if (!title.trim()) {
@@ -107,6 +109,7 @@ export function ReportDetailView({
                 reportType,
                 summary,
                 sourceType: 'manual',
+                submitToRecipientId: sendNow ? effectiveRecipientId : undefined,
                 attachments,
               }
         ),
@@ -114,7 +117,7 @@ export function ReportDetailView({
       const json = (await res.json()) as { report?: Report; error?: string };
       if (!res.ok || !json.report) throw new Error(json.error || 'خطا در ذخیره پیش‌نویس');
       await refresh();
-      showToast('پیش‌نویس گزارش ذخیره شد.');
+      showToast(sendNow ? 'گزارش ثبت و ارسال شد.' : 'پیش‌نویس گزارش ذخیره شد.');
       if (!existingReport) {
         router.push(`/reports/${json.report.id}`);
       }
@@ -126,7 +129,7 @@ export function ReportDetailView({
   };
 
   const handleSubmitForReview = async () => {
-    if (!existingReport) return;
+    if (!existingReport) return handleSaveDraft(undefined, true);
     setError(null);
     if (!effectiveRecipientId) {
       setError('لطفاً گیرنده مجاز بررسی را انتخاب کنید.');
@@ -134,8 +137,8 @@ export function ReportDetailView({
     }
     setSubmitting(true);
     try {
-      // Save latest edits before submitting
-      await apiFetch('/api/reports', {
+      if (!title.trim()) throw new Error('عنوان گزارش الزامی است.');
+      const saved = await apiFetch('/api/reports', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -148,6 +151,7 @@ export function ReportDetailView({
           attachments,
         }),
       });
+      if (!saved.ok) throw new Error((await saved.json()).error || 'ذخیره انجام نشد.');
       const res = await apiFetch('/api/reports', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -178,43 +182,19 @@ export function ReportDetailView({
     if (!existingReport || !decTitle.trim() || !decReason.trim()) return;
     setAddingDecision(true);
     try {
-      const days = Number(decDeltaDays) || 2;
-      const res = await apiFetch('/api/decisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: existingReport.projectId,
-          reportId: existingReport.id,
-          sourceMeetingId: existingReport.sourceMeetingId,
-          title: decTitle.trim(),
-          reason: decReason.trim(),
-          kind: 'change_request',
-          impactType: decImpact,
-          affectedTaskId: decAffectedTaskId || undefined,
-          proposedAssigneeId: decAssigneeId || state.currentUser.id,
-          proposedEffectLabel: decAffectedTaskId
-            ? `${days >= 0 ? '+' : ''}${days} روز روی فعالیت انتخابی`
-            : `کار جدید (${Math.max(1, days)} روز کاری)`,
-          scheduleSpec: decAffectedTaskId
-            ? {
-                kind: 'extend_task',
-                targetTaskId: decAffectedTaskId,
-                durationDeltaDays: days,
-              }
-            : {
-                kind: 'add_task',
-                newTaskTitle: decTitle.trim(),
-                newTaskDurationDays: Math.max(1, days),
-                newTaskAssigneeId: decAssigneeId || state.currentUser.id,
-              },
-        }),
+      const res = await apiFetch('/api/design-changes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create', projectId: existingReport.projectId, reportId: existingReport.id,
+          reportVersion: existingReport.version, title: decTitle.trim(), description: decReason.trim(),
+          kind: 'change_request', impactType: decImpact, ...(decImpact === 'schedule' && {
+            days: decDeltaDays, targetTaskId: decAffectedTaskId, assigneeId: decAssigneeId }) }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { id: string; error?: string };
       if (!res.ok) throw new Error(json.error || 'خطا در ثبت درخواست تغییر');
       setDecTitle('');
       setDecReason('');
       await refresh();
-      showToast('درخواست تغییر به این گزارش متصل و برای بررسی زمان‌بندی آماده شد.');
+      router.push(`/projects/${existingReport.projectId}/decisions/${json.id}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'خطا', 'error');
     } finally {
@@ -249,7 +229,7 @@ export function ReportDetailView({
           <>
             {existingReport && <ReportStatusLabel status={existingReport.status} />}
             <Link
-              href="/reports"
+              href={activeProjectId ? `/projects/${activeProjectId}/reports` : "/reports"}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 hover:bg-slate-50"
             >
               <ArrowRight className="w-4 h-4" />
@@ -307,7 +287,7 @@ export function ReportDetailView({
                   <select
                     id="rep-proj"
                     value={activeProjectId}
-                    onChange={(e) => setProjectId(e.target.value)}
+                    onChange={e => {setProjectId(e.target.value); setRecipientId(''); setAttachments([]);}}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                   >
                     {state.projects.map((p) => (
@@ -366,11 +346,11 @@ export function ReportDetailView({
             </div>
 
             {/* Project Files Attachment Selector */}
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+            <details className="space-y-2 pt-2 border-t border-slate-100">
+              <summary className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
                 <Paperclip className="w-3.5 h-3.5 text-[#0E7C7B]" />
-                <span>پیوست فایل‌های پروژه</span>
-              </div>
+                <span>پیوست فایل‌های پروژه · {attachments.length}</span>
+              </summary>
               <div className="flex flex-wrap gap-2">
                 {projectFiles.map((f) => {
                   const selected = attachments.some((a) => a.fileId === f.id);
@@ -390,20 +370,20 @@ export function ReportDetailView({
                   );
                 })}
               </div>
-            </div>
+            </details>
 
             {/* Submit & Save Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-100">
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || submitting || (!!existingReport && !canResubmit)}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
                 <span>{saving ? 'در حال ذخیره...' : 'ذخیره پیش‌نویس'}</span>
               </button>
 
-              {canResubmit && (
+              {(!existingReport || canResubmit) && (
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     aria-label="گیرنده مجاز بررسی"
@@ -420,12 +400,12 @@ export function ReportDetailView({
                   <button
                     type="button"
                     onClick={() => void handleSubmitForReview()}
-                    disabled={submitting || !effectiveRecipientId}
+                    disabled={saving || submitting || !effectiveRecipientId}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-medium hover:bg-[#0A6261] disabled:opacity-50"
                   >
                     <Send className="w-4 h-4" />
                     <span>
-                      {existingReport.status === 'needs_revision'
+                      {existingReport?.status === 'needs_revision'
                         ? 'ارسال مجدد نسخه اصلاح‌شده'
                         : 'ارسال برای بررسی'}
                     </span>
@@ -442,6 +422,8 @@ export function ReportDetailView({
                 تصمیم‌ها و درخواست‌های تغییر متصل به این گزارش
               </h2>
 
+              {state.designInbox?.filter(c => c.reportId === existingReport.id).map(c =>
+                <Link className="block rounded-lg bg-teal-50 p-3 text-sm text-teal-900" key={c.id} href={`/projects/${c.projectId}/decisions/${c.id}`}>{c.title} · باز کردن پرونده</Link>)}
               {linkedDecisions.length > 0 && (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                   {linkedDecisions.map((d) => (
@@ -495,7 +477,7 @@ export function ReportDetailView({
                     placeholder="دلیل و توجیه فنی تغییر *"
                     className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
                   />
-                  <select
+                  {decImpact === 'schedule' && <><select
                     value={decAffectedTaskId}
                     onChange={(e) => setDecAffectedTaskId(e.target.value)}
                     aria-label="فعالیت متأثر در گانت"
@@ -524,15 +506,15 @@ export function ReportDetailView({
                       className="px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white"
                     >
                       <option value="">مسئول پیشنهادی</option>
-                      {state.users.map((u) => (
+                      {state.users.filter(u => canExecuteTask(state, u.id, activeProjectId)).map((u) => (
                         <option key={u.id} value={u.id}>
                           {u.fullName}
                         </option>
                       ))}
                     </select>
-                  </div>
+                  </div></>}
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap gap-2 items-center justify-between">
                   <select
                     value={decImpact}
                     onChange={(e) => setDecImpact(e.target.value as DecisionImpactType)}

@@ -1,5 +1,5 @@
 export type ProjectStatus = 'active' | 'pending_start' | 'paused' | 'delayed' | 'completed' | 'draft';
-export type ProjectRole = 'project_manager' | 'team_lead' | 'team_member';
+export type ProjectRole = 'project_manager' | 'team_lead' | 'team_member' | 'client' | 'partner';
 export type DisciplineKey = 'architecture' | 'civil' | 'mep' | 'electrical';
 
 export type PermissionKey =
@@ -89,6 +89,9 @@ export interface ProjectTeam {
   projectId: string;
   discipline: DisciplineKey;
   name: string;
+  party?: import('./projectOrganization').ProjectParty;
+  organizationUnitId?: string;
+  organizationName?: string;
 }
 
 export interface ProjectMembership {
@@ -97,11 +100,12 @@ export interface ProjectMembership {
   userId: string;
   teamId: string;
   projectRole: ProjectRole;
+  positionTitle?: string;
 }
 
 export interface ProjectRolePermissions {
   projectId: string;
-  roles: Record<ProjectRole, Record<PermissionKey, boolean>>;
+  roles: Record<Exclude<ProjectRole, 'client' | 'partner'>, Record<PermissionKey, boolean>>;
 }
 
 export interface SkillCriterion {
@@ -417,6 +421,8 @@ export interface ProjectFolder {
 }
 
 export interface FileVersionEntry {
+  // Undefined shares with project members, [] limits access to document managers and approvers.
+  taskIds?: string[];
   version: number;
   fileName: string;
   sizeBytes: number;
@@ -972,6 +978,7 @@ export interface DelayInvestigation {
     generatedAt: string;
   };
   linkedActivityIds: string[];
+  linkedReportIds?: string[];
   confirmedBy?: string;
   confirmedAt?: string;
   updatedAt: string;
@@ -1009,11 +1016,17 @@ export interface AiProviderSettings {
 }
 
 export interface DatabaseState {
+  scheduleHistory?: {projectId:string; version:number; capturedAt:string; tasks:Pick<Task,'id'|'title'>[]}[];
   users: User[];
   projects: Project[];
   teams: ProjectTeam[];
   memberships: ProjectMembership[];
   rolePermissions: ProjectRolePermissions[];
+  projectInvitations?: import('./projectInvitations').ProjectInvitation[];
+  designCases?: import('./designChangeTypes').DesignCase[];
+  designDocumentPages?: import('./designChangeTypes').DesignDocumentPage[];
+  designResponsibilityRules?: import('./designChangeTypes').ResponsibilityRule[];
+  researchScenarios?: import('./designChangeTypes').ResearchScenario[];
   rubrics: DisciplineRubric[];
   skillAssessments: SkillAssessment[];
   scoreRevisions: ScoreRevisionRecord[];

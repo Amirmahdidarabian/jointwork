@@ -142,6 +142,7 @@ export async function POST(req: NextRequest) {
           projFile.updatedAt = now;
           projFile.versions.unshift({
             version: nextVer,
+            taskIds: projFile.versions[0]?.taskIds,
             fileName: file.fileName,
             sizeBytes: file.sizeBytes,
             mimeType: safeMimeType,
@@ -224,10 +225,24 @@ export async function POST(req: NextRequest) {
 
   // Create folder action via JSON
   const body = (await req.json().catch(() => ({}))) as {
-    action?: 'create_folder';
+    action?: 'create_folder' | 'scope_version';
+    fileId?: string; version?:number; taskIds?: string[] | null;
     projectId?: string;
     name?: string;
   };
+  if (body.action === 'scope_version' && body.projectId) {
+    const access = requireProjectAccess(req, body.projectId, 'manage_files');
+    if ('errorStatus' in access) return NextResponse.json({error:access.errorMessage}, {status:access.errorStatus});
+    const ok = await mutateDatabase(db => {
+      const entry = db.files.find(f => f.projectId === body.projectId && f.id === body.fileId)?.versions.find(v => v.version === body.version);
+      const ids = body.taskIds;
+      if (!entry || (ids !== null && (!Array.isArray(ids) ||
+        ids.some(id => !db.tasks.some(t => t.projectId === body.projectId && t.id === id))))) return false;
+      entry.taskIds = ids === null ? undefined : [...new Set(ids)];
+      return true;
+    });
+    return ok ? NextResponse.json({ok}) : NextResponse.json({error:'نسخه یا فعالیت معتبر نیست.'}, {status:400});
+  }
   if (body.action === 'create_folder' && body.projectId && body.name?.trim()) {
     const access = requireProjectAccess(req, body.projectId, 'manage_files');
     if ('errorStatus' in access) {
