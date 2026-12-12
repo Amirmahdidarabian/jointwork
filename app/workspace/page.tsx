@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { CaseStatus } from '@/components/design/controls';
 import { GanttChartSquare, ClipboardCheck, Lock, ClockAlert } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import {
@@ -43,6 +44,19 @@ export default function PersonalWorkspacePage() {
           </Link>
         }
       />
+      {state.portalProjects?.length ? <section className="space-y-2 rounded-xl border bg-white p-4">
+        <h2 className="font-bold">پنل پروژه‌های بیرونی</h2>
+        {state.portalProjects.map((project) => <Link className="block text-sm text-teal-800 hover:underline" key={project.id} href={`/projects/${project.id}/client`}>{project.title} · {project.role === 'client' ? 'کارفرما' : 'بررسی تخصصی'}</Link>)}
+      </section> : null}
+      {state.designInbox?.some((item) => item.reviewer || item.assignee || item.author) && <section className="space-y-2 rounded-xl border bg-white p-4">
+        <h2 className="font-bold">پرونده‌های تغییر من</h2>
+        {state.designInbox.filter((item) => item.reviewer || item.assignee || item.author).map((item) => <div key={item.id} className="flex items-center justify-between gap-2 border-t py-2 text-sm">
+          <Link className="text-teal-800 hover:underline" href={`/projects/${item.projectId}/decisions/${item.id}`}>
+            {item.reviewer ? 'نظر تخصصی' : item.assignee ? 'اقدام محول‌شده' : 'درخواست ثبت‌شده'} · {item.title}
+          </Link><CaseStatus status={item.status} />
+        </div>)}
+      </section>}
+
 
       {/* Personal Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

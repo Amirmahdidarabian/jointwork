@@ -72,6 +72,7 @@ export default function RecordUploadMeetingPage() {
   const { state, can, apiFetch, refresh, showToast } = useJointwork();
 
   const [title, setTitle] = useState('');
+  const [recordedAt, setRecordedAt] = useState('');
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
@@ -155,6 +156,7 @@ export default function RecordUploadMeetingPage() {
       const form = new FormData();
       form.append('projectId', projectId);
       form.append('title', title.trim());
+      if (recordedAt) form.append('recordedAt', new Date(recordedAt).toISOString());
       if (uploadedFile) {
         form.append('sourceType', 'uploaded_audio');
         const detectedDuration =
@@ -223,6 +225,12 @@ export default function RecordUploadMeetingPage() {
           />
         </div>
 
+        <label className="block text-sm">
+          زمان برگزاری جلسه
+          <input type="datetime-local" value={recordedAt} onChange={(event) => setRecordedAt(event.target.value)}
+            className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 sm:w-auto" />
+          <span className="mt-1 block text-xs text-slate-600">برای صدای جلسهٔ قبلی، تاریخ و ساعت برگزاری را وارد کنید.</span>
+        </label>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* In-Person Browser Recorder */}
           <div className="border border-slate-200 rounded-xl p-5 bg-slate-50/70 space-y-4 text-center">

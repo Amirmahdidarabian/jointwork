@@ -282,6 +282,7 @@ export default function ProjectTeamPage() {
       />
 
       <ProjectSubNav projectId={projectId} />
+      <Link href={`/projects/${projectId}/team/responsibilities`} className="inline-flex rounded-lg border bg-white px-3 py-2 text-sm text-teal-800">جدول مسئولیت و ارجاع</Link>
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">

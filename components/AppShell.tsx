@@ -270,6 +270,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         items: [
           { href: '/', label: 'داشبورد مدیر', icon: LayoutDashboard },
           { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
+          { href: '/research/evaluation', label: 'ارزیابی پژوهش', icon: ClipboardCheck, matchPrefix: '/research/evaluation' },
           {
             href: isInsideProject && activeProjectId ? `/approvals?projectId=${activeProjectId}` : '/approvals',
             label: 'بررسی و تأیید',
@@ -480,6 +481,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
+
+  if (pathname === '/activate') return <>{children}</>;
 
   if (authStatus === 'unauthenticated') {
     return (

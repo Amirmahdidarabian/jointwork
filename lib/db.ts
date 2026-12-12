@@ -1,3 +1,4 @@
+import { organizationTeams } from './projectOrganization';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -332,6 +333,10 @@ function hydrateMissingCollections(
   const hydrated: DatabaseState = {
     ...base,
     ...raw,
+    teams: [
+      ...(raw.teams ?? base.teams),
+      ...projects.flatMap((project) => organizationTeams(project.id, raw.teams ?? base.teams)),
+    ],
     rubrics: raw.rubrics && raw.rubrics.length > 0 ? raw.rubrics : base.rubrics,
     scoreRevisions: raw.scoreRevisions ?? base.scoreRevisions,
     purchases: raw.purchases ?? base.purchases,

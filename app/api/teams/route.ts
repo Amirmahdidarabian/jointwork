@@ -1,8 +1,10 @@
+import { getTeamParty, isPortalRole, rolesForParty } from '@/lib/projectOrganization';
+import { createProjectInvitation } from '@/lib/projectInvitations';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess, sanitizeUser } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
 import { computeOverallSkillScore } from '@/lib/recommendations';
-import { createDefaultRolePermissions, isSystemAdminUser, PROJECT_ROLE_LABELS } from '@/lib/rbac';
+import { createDefaultRolePermissions, hasProjectPermission, isSystemAdminUser, PROJECT_ROLE_LABELS } from '@/lib/rbac';
 import type {
   DisciplineKey,
   PermissionKey,
@@ -20,7 +22,8 @@ export async function POST(req: NextRequest) {
       | 'save_skill_assessment'
       | 'update_rubric_criteria'
       | 'create_score_revision'
-      | 'review_score_revision';
+      | 'review_score_revision'
+      | 'invite_user';
     projectId?: string;
     userId?: string;
     fullName?: string;
@@ -32,6 +35,7 @@ export async function POST(req: NextRequest) {
     teamId?: string;
     projectRole?: ProjectRole;
     role?: ProjectRole;
+    positionTitle?: string;
     permissions?: Partial<Record<PermissionKey, boolean>>;
     discipline?: DisciplineKey;
     scores?: Record<string, number>;
@@ -67,6 +71,47 @@ export async function POST(req: NextRequest) {
   }
 
   const now = new Date().toISOString();
+
+  const proposedTitle = typeof body.positionTitle === 'string' ? body.positionTitle.trim().slice(0, 120) : undefined;
+  const existingMembership = access.db.memberships.find(
+    (membership) => membership.projectId === projectId && membership.userId === body.userId
+  );
+  if (projectId && body.teamId &&
+      !access.db.teams.some((team) => team.projectId === projectId && team.id === body.teamId)) {
+    return NextResponse.json({ error: 'تیم انتخاب‌شده متعلق به این پروژه نیست.' }, { status: 400 });
+  }
+  if (projectId && body.projectRole && (body.action === 'upsert_user' || body.action === 'update_membership')) {
+    const team = access.db.teams.find(
+      (entry) => entry.projectId === projectId && entry.id === (body.teamId || existingMembership?.teamId)
+    );
+    if (!rolesForParty(getTeamParty(team)).includes(body.projectRole) ||
+        (isPortalRole(body.projectRole) && !team)) {
+      return NextResponse.json({ error: 'نقش با طرف پروژه و تیم انتخاب‌شده سازگار نیست.' }, { status: 400 });
+    }
+    const changingManager = existingMembership?.projectRole !== body.projectRole &&
+      (existingMembership?.projectRole === 'project_manager' || body.projectRole === 'project_manager');
+    if (changingManager && !hasProjectPermission(access.db, access.user.id, projectId, 'manage_roles')) {
+      return NextResponse.json({ error: 'تغییر نقش مدیر پروژه به مجوز مدیریت نقش‌ها نیاز دارد.' }, { status: 403 });
+    }
+  }
+
+  if (body.action === 'invite_user') {
+    const invited = await mutateDatabase((db) => {
+      if (!hasProjectPermission(db, access.user.id, projectId, 'manage_members')) return null;
+      const user = db.users.find((entry) => entry.id === body.userId && !entry.passwordHash);
+      if (!user || !db.memberships.some((entry) => entry.userId === user.id && entry.projectId === projectId)) return null;
+      const result = createProjectInvitation(projectId, user.id);
+      db.projectInvitations = (db.projectInvitations ?? []).filter(
+        (invitation) => invitation.userId !== user.id && invitation.expiresAt > now
+      );
+      db.projectInvitations.push(result.invitation);
+      return { path: `/activate?token=${result.token}`, expiresAt: result.invitation.expiresAt };
+    });
+    return invited
+      ? NextResponse.json(invited, { headers: { 'Cache-Control': 'no-store' } })
+      : NextResponse.json({ error: 'برای این فرد امکان ساخت دعوت‌نامه وجود ندارد.' }, { status: 409 });
+  }
+
 
   if (body.action === 'upsert_user') {
     if (!body.fullName?.trim() || !body.jobTitle?.trim()) {
@@ -118,8 +163,8 @@ export async function POST(req: NextRequest) {
       const activeUser = user;
       if (projectId && body.projectRole) {
         const defaultTeam =
-          body.teamId ||
-          db.teams.find((t) => t.projectId === projectId && t.discipline === activeUser.primaryDiscipline)?.id ||
+          body.teamId || existingMembership?.teamId ||
+          db.teams.find((t) => t.projectId === projectId && getTeamParty(t) === 'contractor' && t.discipline === activeUser.primaryDiscipline)?.id ||
           db.teams.find((t) => t.projectId === projectId)?.id ||
           '';
         const existingMem = db.memberships.find(
@@ -127,6 +172,7 @@ export async function POST(req: NextRequest) {
         );
         if (existingMem) {
           existingMem.projectRole = body.projectRole;
+          if (proposedTitle !== undefined) existingMem.positionTitle = proposedTitle;
           if (defaultTeam) existingMem.teamId = defaultTeam;
         } else {
           db.memberships.push({
@@ -135,6 +181,7 @@ export async function POST(req: NextRequest) {
             userId: activeUser.id,
             teamId: defaultTeam,
             projectRole: body.projectRole,
+            positionTitle: proposedTitle,
           });
         }
         for (const ch of db.chatChannels) {
@@ -163,13 +210,14 @@ export async function POST(req: NextRequest) {
       const prevRole = mem ? PROJECT_ROLE_LABELS[mem.projectRole] : 'بدون عضویت';
       if (mem) {
         mem.projectRole = body.projectRole!;
+        if (proposedTitle !== undefined) mem.positionTitle = proposedTitle;
         if (body.teamId) mem.teamId = body.teamId;
       } else {
         const targetUser = db.users.find((u) => u.id === body.userId);
         const teamId =
           body.teamId ||
           db.teams.find(
-            (t) => t.projectId === projectId && t.discipline === targetUser?.primaryDiscipline
+            (t) => t.projectId === projectId && getTeamParty(t) === 'contractor' && t.discipline === targetUser?.primaryDiscipline
           )?.id ||
           db.teams.find((t) => t.projectId === projectId)?.id ||
           '';
@@ -179,6 +227,7 @@ export async function POST(req: NextRequest) {
           userId: body.userId!,
           teamId,
           projectRole: body.projectRole!,
+          positionTitle: proposedTitle,
         });
       }
       for (const ch of db.chatChannels) {
@@ -247,7 +296,8 @@ export async function POST(req: NextRequest) {
   }
 
   if (body.action === 'update_role_permissions') {
-    if (!body.role || !body.permissions) {
+    const role = body.role;
+    if (!role || isPortalRole(role) || !body.permissions || !Object.hasOwn(PROJECT_ROLE_LABELS, role)) {
       return NextResponse.json({ error: 'نقش و ماتریس دسترسی الزامی است.' }, { status: 400 });
     }
     const updated = await mutateDatabase((db) => {
@@ -256,8 +306,8 @@ export async function POST(req: NextRequest) {
         matrix = createDefaultRolePermissions(projectId);
         db.rolePermissions.push(matrix);
       }
-      matrix.roles[body.role!] = {
-        ...matrix.roles[body.role!],
+      matrix.roles[role] = {
+        ...matrix.roles[role],
         ...body.permissions!,
       };
       // Guard: project_manager always keeps manage_roles & view_project

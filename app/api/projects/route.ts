@@ -1,3 +1,4 @@
+import { organizationTeams } from '@/lib/projectOrganization';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import { deleteUploadedBuffer, mutateDatabase } from '@/lib/db';
@@ -136,6 +137,8 @@ export async function POST(req: NextRequest) {
       { id: `tm_${id}_elc`, projectId: id, name: 'تیم تأسیسات برقی', discipline: 'electrical' },
       { id: `tm_${id}_mep`, projectId: id, name: 'تیم تأسیسات مکانیکی', discipline: 'mep' }
     );
+
+    db.teams.push(...organizationTeams(id, db.teams));
 
     db.memberships.push({
       id: `mem_${Date.now()}_pm`,
@@ -369,6 +372,11 @@ export async function DELETE(req: NextRequest) {
     db.teams = db.teams.filter((t) => t.projectId !== projectId);
     db.memberships = db.memberships.filter((m) => m.projectId !== projectId);
     db.rolePermissions = db.rolePermissions.filter((rp) => rp.projectId !== projectId);
+    db.projectInvitations = db.projectInvitations?.filter((i) => i.projectId !== projectId);
+    db.designCases = db.designCases?.filter((item) => item.projectId !== projectId);
+    db.designDocumentPages = db.designDocumentPages?.filter((item) => item.projectId !== projectId);
+    db.designResponsibilityRules = db.designResponsibilityRules?.filter((item) => item.projectId !== projectId);
+    db.researchScenarios = db.researchScenarios?.filter((item) => item.projectId !== projectId);
     db.scoreRevisions = db.scoreRevisions.filter((sr) => sr.projectId !== projectId);
     db.phases = db.phases.filter((ph) => ph.projectId !== projectId);
     db.tasks = db.tasks.filter((t) => t.projectId !== projectId);

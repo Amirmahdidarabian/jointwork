@@ -1,3 +1,4 @@
+import { isPortalRole } from '@/lib/projectOrganization';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, sanitizeUser, sanitizeUserForPeer } from '@/lib/auth';
 import {
@@ -133,6 +134,20 @@ export async function GET(req: NextRequest) {
     aiSettings,
     users,
     projects: accessibleProjects,
+    designInbox: (db.designCases ?? []).flatMap((item) => {
+      if (!projectIds.has(item.projectId)) return [];
+      const reviewer = item.reviews.some((review) => review.reviewerId === user.id || review.delegatedToId === user.id);
+      const manager = hasProjectPermission(db, user.id, item.projectId, 'approve_changes');
+      const mine = item.authorId === user.id || item.assigneeId === user.id || reviewer;
+      if ((!mine && !manager) || (item.status === 'rejected' && !mine)) return [];
+      return [{ id: item.id, projectId: item.projectId, title: item.title, status: item.status,
+        reviewer, assignee: item.assigneeId === user.id, manager, author: item.authorId === user.id }];
+    }),
+    portalProjects: db.memberships.flatMap((membership) => {
+      if (membership.userId !== user.id || !isPortalRole(membership.projectRole)) return [];
+      const project = db.projects.find((item) => item.id === membership.projectId);
+      return project ? [{ id: project.id, title: project.title, role: membership.projectRole }] : [];
+    }),
     teams: db.teams.filter((t) => projectIds.has(t.projectId)),
     memberships,
     rolePermissions: db.rolePermissions.filter((rp) => projectIds.has(rp.projectId)),

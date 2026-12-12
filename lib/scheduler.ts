@@ -279,6 +279,7 @@ export function previewScheduleChange(params: {
   scheduleVersion: number;
   spec: ScheduleChangeSpec;
   defaultPhaseId?: string;
+  projectId?: string;
 }): {
   preview: ScheduleImpactPreview;
   updatedTasks: Task[];
@@ -323,7 +324,7 @@ export function previewScheduleChange(params: {
     const end = addWorkdays(start, dur - 1);
     candidateTasks.push({
       id: createdTaskId,
-      projectId: tasks[0]?.projectId || '',
+      projectId: params.projectId || tasks[0]?.projectId || '',
       phaseId: spec.newTaskPhaseId || defaultPhaseId || tasks[0]?.phaseId || '',
       title: spec.newTaskTitle || 'فعالیت جدید از درخواست تغییر',
       description: 'ایجادشده از طریق تأیید درخواست تغییر',

@@ -162,6 +162,7 @@ export default function ProjectFilesPage() {
       />
 
       <ProjectSubNav projectId={projectId} />
+      {canUpload && <Link href={`/projects/${projectId}/files/evidence`} className="inline-flex rounded-lg border bg-white px-3 py-2 text-sm text-teal-800">فهرست شاهدهای نسخه‌دار</Link>}
 
       {error && <ErrorBanner message={error} />}
 

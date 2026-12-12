@@ -135,6 +135,7 @@ export function ProjectSubNav({ projectId }: { projectId: string }) {
   const tabs = [
     { href: `/projects/${projectId}`, label: 'نمای کلی', exact: true },
     { href: `/projects/${projectId}/team`, label: 'تیم و اعضای پروژه' },
+    { href: `/projects/${projectId}/organization`, label: 'چارت سازمانی' },
     { href: `/projects/${projectId}/tasks`, label: 'کارها و فازها' },
     { href: `/projects/${projectId}/gantt`, label: 'نمودار گانت' },
     { href: `/projects/${projectId}/procurement`, label: 'کنترل خرید و مصالح' },

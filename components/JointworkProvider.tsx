@@ -38,6 +38,7 @@ import type {
   UserActivityEvent,
   UserAppearancePreferences,
 } from '@/lib/types';
+import { isPortalRole } from '@/lib/projectOrganization';
 import type { EmployeePerformanceSummary } from '@/lib/recommendations';
 import {
   compareChatMessages,
@@ -62,6 +63,8 @@ export interface JointworkState {
   aiSettings: AiProviderSettings;
   users: User[];
   projects: Project[];
+  designInbox?: { id: string; projectId: string; title: string; status: import('@/lib/designChangeTypes').DesignCaseStatus; reviewer: boolean; assignee: boolean; manager: boolean; author: boolean }[];
+  portalProjects?: { id: string; title: string; role: 'client' | 'partner' }[];
   teams: ProjectTeam[];
   memberships: ProjectMembership[];
   rolePermissions: ProjectRolePermissions[];
@@ -551,7 +554,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     (projectId: string, permission: PermissionKey) => {
       if (!state || !projectId) return false;
       const role = state.myRoles[projectId];
-      if (!role) return false;
+      if (!role || isPortalRole(role)) return false;
       if (permission === 'verify_invoices' && state.currentUser.isFinanceReviewer) {
         return true;
       }

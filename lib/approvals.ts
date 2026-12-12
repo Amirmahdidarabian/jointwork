@@ -205,6 +205,7 @@ export function buildDecisionSchedulePreview(
   const { preview } = previewScheduleChange({
     tasks: projectTasks,
     scheduleVersion: project.scheduleVersion,
+    projectId: project.id,
     spec: decision.scheduleSpec,
     defaultPhaseId: firstPhase?.id,
   });
@@ -294,6 +295,7 @@ export function reviewDecisionAction(
       const { preview, updatedTasks } = previewScheduleChange({
         tasks: prevTasks,
         scheduleVersion: project.scheduleVersion,
+        projectId: project.id,
         spec: {
           ...decision.scheduleSpec,
           newTaskAssigneeId: params.assigneeId ?? decision.proposedAssigneeId ?? null,

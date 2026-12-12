@@ -2,6 +2,7 @@
 
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
+import { CaseStatus } from '@/components/design/controls';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
@@ -229,6 +230,16 @@ function ApprovalsInboxContent() {
           </div>
         }
       />
+
+      {state.designInbox?.some((item) => item.manager && (projectFilter === 'all' || item.projectId === projectFilter)
+        && !['approved', 'rejected'].includes(item.status)) && <section className="space-y-2 rounded-xl border bg-white p-4">
+        <h2 className="font-bold">پرونده‌های تغییر و تأییدهای جدید</h2>
+        {state.designInbox.filter((item) => item.manager && (projectFilter === 'all' || item.projectId === projectFilter)
+          && !['approved', 'rejected'].includes(item.status)).map((item) => <div key={item.id} className="flex items-center justify-between gap-2 border-t py-2 text-sm">
+          <Link className="text-teal-800 hover:underline" href={`/projects/${item.projectId}/decisions/${item.id}`}>{item.title}</Link>
+          <CaseStatus status={item.status} />
+        </div>)}
+      </section>}
 
       <ErpProcessStepper
         title="مراحل ۳ گانه بررسی و تصمیم‌گیری"

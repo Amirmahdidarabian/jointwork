@@ -120,6 +120,20 @@ export default function ManagerDashboardPage() {
   const awaitingReviewCount = pendingDecisions.length + pendingReports.length;
 
   // Fresh user panel with zero projects yet: clean onboarding CTA
+  if (state.projects.length === 0 && state.portalProjects?.length) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="پروژه‌های من" subtitle="برای پیگیری درخواست یا بررسی تخصصی، پروژه را باز کنید." />
+        <div className="grid gap-3 sm:grid-cols-2">
+          {state.portalProjects.map((project) => <Link key={project.id} href={`/projects/${project.id}/client`} className="rounded-xl border bg-white p-4 text-teal-900 hover:border-teal-700">
+            <p className="font-bold">{project.title}</p>
+            <p className="text-sm">{project.role === 'client' ? 'پنل کارفرما' : 'پنل بررسی تخصصی'}</p>
+          </Link>)}
+        </div>
+      </div>
+    );
+  }
+
   if (state.projects.length === 0) {
     return (
       <div className="space-y-6" data-testid="empty-dashboard">

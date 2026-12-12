@@ -6,11 +6,14 @@ import type {
   ProjectRole,
   ProjectRolePermissions,
 } from './types';
+import { isPortalRole } from './projectOrganization';
 
 export const PROJECT_ROLE_LABELS: Record<ProjectRole, string> = {
   project_manager: 'مدیر پروژه',
   team_lead: 'سرپرست تیم',
   team_member: 'عضو تیم',
+  client: 'کارفرما / نمایندهٔ مجاز',
+  partner: 'همکار بیرونی / ناظر',
 };
 
 export const PERMISSION_LABELS: Record<PermissionKey, string> = {
@@ -118,7 +121,7 @@ export function hasProjectPermission(
   permission: PermissionKey
 ): boolean {
   const role = getUserProjectRole(db, userId, projectId);
-  if (!role) return false;
+  if (!role || isPortalRole(role)) return false;
   if (permission === 'verify_invoices') {
     const user = db.users.find((u) => u.id === userId);
     if (user?.isFinanceReviewer) return true;
