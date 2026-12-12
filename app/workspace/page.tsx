@@ -1,4 +1,5 @@
 'use client';
+import { reviewQueue } from '@/lib/workflow';
 
 import React from 'react';
 import Link from 'next/link';
@@ -24,7 +25,7 @@ export default function PersonalWorkspacePage() {
   const myTasks = state.tasks.filter((t) => t.assigneeId === me.id);
   const myOpenTasks = myTasks.filter((t) => t.status !== 'completed');
   const myOverdueTasks = myTasks.filter((t) => t.status === 'overdue');
-  const myPendingApprovals = state.decisions.filter((d) => d.status === 'pending_review');
+  const myPendingApprovals = reviewQueue(state);
   const myWorkload = computeWorkloadSummary(me, state.tasks);
 
   const projectNamesById = Object.fromEntries(state.projects.map((p) => [p.id, p.title]));
@@ -96,7 +97,7 @@ export default function PersonalWorkspacePage() {
             <ClipboardCheck className="w-4 h-4 text-[#0E7C7B]" />
           </div>
           <div className="text-2xl font-extrabold text-[#0F2537] mt-1.5 tabular-nums">
-            {toPersianDigits(myPendingApprovals.length)}
+            {toPersianDigits(myPendingApprovals.count)}
           </div>
           <div className="text-[11px] text-[#0E7C7B] mt-1 font-medium">ورود به کارتابل بررسی</div>
         </Link>

@@ -425,6 +425,7 @@ export default function InternalChatPage() {
                         {m.kind === 'text' ? (
                           <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
                             {m.text}
+                            <Link className="mt-2 block text-xs font-semibold text-teal-800 underline" href={`/projects/${m.projectId}/decisions/new?messageId=${m.id}`}>ثبت پرونده از این پیام</Link>
                           </p>
                         ) : (
                           <div className="space-y-2.5 min-w-0">

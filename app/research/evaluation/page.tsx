@@ -1,21 +1,22 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner, PageHeader } from '@/components/ui/JointworkPrimitives';
 import { fieldsFrom, inputClass, KindOptions, panelClass, primaryClass, secondaryClass, useProjectEndpoint } from '@/components/design/controls';
-import { DESIGN_ITEM_KINDS, type DesignDocumentPage, type ResearchLabel, type ResearchScenario } from '@/lib/designChangeTypes';
+import { DESIGN_ITEM_KINDS, type DesignCase, type DesignDocumentPage, type ResearchLabel, type ResearchScenario } from '@/lib/designChangeTypes';
 
 type Metrics = { mode: string; evidenceCorrect: boolean; kindCorrect: boolean; teams: { f1: number }; tasks: { f1: number } };
 type Scenario = ResearchScenario & { owner: boolean; locked: boolean; metrics: Metrics[] };
-type Evaluation = { canCreate: boolean; scenarios: Scenario[] };
+type Evaluation = { history: {version:number; capturedAt:string; tasks:{id:string; title:string}[]}[]; canCreate: boolean; scenarios: Scenario[] };
 
 function exportCsv(scenario: Scenario) {
   const rows = [
     ['شرط', 'مدل', 'زمان مدل (ms)', 'نوع صحیح', 'شاهد صحیح', 'F1 تخصص‌ها', 'F1 فعالیت‌ها'],
-    ...scenario.metrics.map((metric) => {
-      const run = scenario.runs.find((entry) => entry.mode === metric.mode);
-      return [metric.mode, run?.model, run?.elapsedMs, metric.kindCorrect, metric.evidenceCorrect, metric.teams.f1, metric.tasks.f1];
+    ...scenario.metrics.map((metric,i) => {
+      const run = scenario.runs[i];
+      return [metric.mode, run?.model, run?.elapsedMs, metric.kindCorrect, metric.evidenceCorrect, metric.teams.f1, scenario.scheduleVersion ? metric.tasks.f1 : ''];
     }),
     [],
     ['شناسهٔ ناشناس آزمودنی', 'روش', 'ترتیب', 'زمان (ثانیه)', 'تعداد اصلاحات'],
@@ -75,51 +76,70 @@ function LabelForm({ scenario, initial, busy, onSave, label }: {
 
 export default function EvaluationPage() {
   const { state, getUser } = useJointwork();
-  const [pick, setPick] = useState('');
+  const search = useSearchParams();
+  const [pick, setPick] = useState(search.get('projectId') || '');
+  const [day, setDay] = useState('');
   const [documents, setDocuments] = useState<{ pageId: string; citation: string; text: string }[]>([]);
   const projectId = pick || state?.projects[0]?.id || '';
   const { data, busy, error, send } = useProjectEndpoint<Evaluation>('/api/research-evaluation', projectId);
   const { data: index } = useProjectEndpoint<{ documents?: never; pages: (DesignDocumentPage & { citation: string })[] }>('/api/design-changes', projectId);
   const reviewers = state?.memberships.filter((entry) => entry.projectId === projectId &&
     ['project_manager', 'team_lead', 'team_member'].includes(entry.projectRole) && entry.userId !== state.currentUser.id) ?? [];
-  const tasks = state?.tasks.filter((entry) => entry.projectId === projectId) ?? [];
+  const caseId = search.get('projectId') === projectId ? search.get('caseId') : null;
+  const {data:source} = useProjectEndpoint<{cases:DesignCase[]}>('/api/design-changes',caseId ? projectId : '', '&caseId='+encodeURIComponent(caseId || ''));
+  const original = source?.cases.find(c => c.projectId === projectId && c.id === caseId);
+  const originalDay = original ? new Date(Date.parse(original.referenceAt) + 12600000).toISOString().slice(0,10) : '';
+  const date = day || originalDay;
+  const refTime = original && date === originalDay ? original.referenceAt :
+    date ? new Date(date+'T23:59:59.999+03:30').toISOString() : '';
+  const snapshot = data?.history?.filter(s => s.capturedAt <= refTime).at(-1);
+  const tasks = snapshot?.tasks ?? [];
+  const redact = (text:string) => (state?.users ?? []).reduce((v,u,i) =>
+    u.fullName ? v.replaceAll(u.fullName,'فرد '+(i+1)) : v,text).replace(/[\w.+-]+@[\w.-]+/g,'[ایمیل]').replace(/[۰-۹0-9]{8,}/g,'[شماره]');
+  const visiblePages = index?.pages.filter(p => p.effectiveFrom <= refTime && p.availableFrom <= refTime && p.approvedAt <= refTime) ?? [];
+  const pages = visiblePages.filter(p => !visiblePages.some(other => other.fileId === p.fileId && other.version > p.version));
   const [pageId, setPageId] = useState('');
 
   if (!state) return null;
   return <div className="space-y-4">
     <PageHeader title="ارزیابی دستیار تصمیم و تغییرات" subtitle="پاسخ مرجع مستقل، اجرای همسان مدل و مقایسهٔ زمان و اصلاحات کاربران" />
     <label className="block max-w-lg text-sm">پروژه<select className={inputClass} value={projectId} onChange={(e) => {
-      setPick(e.target.value); setDocuments([]); setPageId('');
+      setPick(e.target.value); setDay(''); setDocuments([]); setPageId('');
     }}>
       {state.projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
     </select></label>
     {!projectId && <p className="text-sm text-slate-600">برای ارزیابی، یک پروژه با دسترسی پژوهش انتخاب کنید.</p>}
     {error && <ErrorBanner message={error} />}
-    {data?.canCreate && <details className={panelClass}>
+    {data?.canCreate && <details key={projectId + (original?.id || '')} open={!!original} className={panelClass}>
       <summary className="cursor-pointer font-bold">ایجاد سناریوی پژوهشی</summary>
-      <form className="mt-3 space-y-3" onSubmit={async (event) => {
+      {original && <div className="my-3 space-y-2 rounded-lg bg-amber-50 p-3 text-sm">
+        <p>نام اعضا، ایمیل و شماره‌های طولانی در پیش‌نویس جایگزین شده‌اند. نام پروژه، محل، فعالیت‌ها و شواهد را پیش از ثبت کنترل کنید.</p>
+        <button className={secondaryClass} type="button" onClick={() => setDocuments(original.evidence.flatMap(e => e.type === 'document' &&
+          pages.some(p => p.id === e.pageId) ? [{pageId:e.pageId,citation:'شاهد نسخهٔ '+ e.version+' صفحهٔ '+e.page,text:redact(e.quote)}] : []))}>انتقال شاهدهای معتبر از پرونده</button>
+      </div>}
+      <form className="mt-3 space-y-3"  onSubmit={async (event) => {
         event.preventDefault();
         const form = event.currentTarget;
         const fields = new FormData(form);
-        if (await send({ ...Object.fromEntries(fields), action: 'create', documents,
+        if (await send({ ...Object.fromEntries(fields), action: 'create', documents, referenceAt:refTime, scheduleVersion:snapshot?.version ?? 0,
           reviewerIds: fields.getAll('reviewerIds'), taskIds: fields.getAll('taskIds'), deidentified: fields.has('consent') })) {
           form.reset(); setDocuments([]); setPageId('');
         }
       }}>
         <div className="grid gap-2 sm:grid-cols-2">
-          <label className="text-sm">نام سناریو<input name="title" required className={inputClass} /></label>
-          <label className="text-sm">تاریخ مرجع<input name="referenceAt" type="date" required className={inputClass} /></label>
+          <label className="text-sm">نام سناریو<input name="title" defaultValue={original ? redact(original.title) : ''} required className={inputClass} /></label>
+          <label className="text-sm">تاریخ مرجع<input name="referenceAt" type="date" value={date} onChange={e => {setDay(e.target.value); setDocuments([]);setPageId('');}} required className={inputClass} /></label>
           <label className="text-sm">دو ارزیاب مستقل<select name="reviewerIds" multiple required size={4} className={inputClass}>
             {reviewers.map((entry) => <option key={entry.userId} value={entry.userId}>{getUser(entry.userId)?.fullName}</option>)}
           </select></label>
-          <label className="text-sm">فعالیت‌های نسخهٔ برنامه<select name="taskIds" multiple size={4} className={inputClass}>
+          <label className="text-sm">فعالیت‌های نسخهٔ برنامه<select name="taskIds" key={date} defaultValue={original?.taskLinks.map(t => t.taskId)} multiple size={4} className={inputClass}>
             {tasks.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
           </select></label>
         </div>
-        <label className="block text-sm">متن ناشناس‌شدهٔ سناریو<textarea name="input" required rows={4} className={inputClass} /></label>
+        <label className="block text-sm">متن ناشناس‌شدهٔ سناریو<textarea name="input" defaultValue={original ? redact(original.description) : ''} required rows={4} className={inputClass} /></label>
         <div className="flex items-end gap-2">
           <label className="flex-1 text-sm">انتخاب شاهد نسخه‌دار<select className={inputClass} value={pageId} onChange={(e) => setPageId(e.target.value)}>
-            <option value="">انتخاب شاهد</option>{index?.pages.map((page) => <option key={page.id} value={page.id}>{page.citation}</option>)}
+            <option value="">انتخاب شاهد</option>{pages.map((page) => <option key={page.id} value={page.id}>{page.citation}</option>)}
           </select></label>
           <button className={secondaryClass} type="button" disabled={!pageId || documents.some((item) => item.pageId === pageId)}
             onClick={() => { setDocuments([...documents, { pageId, citation: `شاهد ${documents.length + 1}`, text: '' }]); setPageId(''); }}>افزودن شاهد</button>
@@ -132,7 +152,8 @@ export default function EvaluationPage() {
             onChange={(e) => setDocuments(documents.map((item) => item.pageId === doc.pageId ? { ...item, text: e.target.value } : item))} /></label>
           <button className={secondaryClass} type="button" onClick={() => setDocuments(documents.filter((item) => item.pageId !== doc.pageId))}>حذف شاهد</button>
         </div>)}
-        <label className="flex gap-2 text-sm"><input type="checkbox" name="consent" required />داده برای پژوهش مجاز است و اطلاعات شناسایی‌پذیر جایگزین شده‌اند.</label>
+        <p className="rounded-lg bg-slate-50 p-3 text-sm">{snapshot ? 'نسخهٔ گانت در تاریخ مرجع · ' + snapshot.version : 'در این تاریخ نسخهٔ ثبت‌شده‌ای از گانت نداریم. ارزیابی پیوند فعالیت‌ها ممکن نیست.'} · {documents.length} شاهد انتخابی</p>
+        <label className="flex gap-2 text-sm"><input type="checkbox" name="consent"  required />داده برای پژوهش مجاز است و اطلاعات شناسایی‌پذیر جایگزین شده‌اند.</label>
         <button className={primaryClass} disabled={busy}>ثبت و ثابت‌کردن سناریو</button>
       </form>
     </details>}
@@ -142,7 +163,7 @@ export default function EvaluationPage() {
       return <section className={panelClass} key={scenario.id}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold">{scenario.title}</h2>
-          <p className="text-xs text-slate-600">نسخهٔ ثابت گانت {scenario.scheduleVersion} · {new Date(scenario.referenceAt).toLocaleDateString('fa-IR')}</p>
+          <p className="text-xs text-slate-600">{scenario.scheduleVersion ? 'نسخهٔ ثابت گانت '+scenario.scheduleVersion : 'بدون نسخهٔ تاریخی گانت'} · {new Date(scenario.referenceAt).toLocaleDateString('fa-IR')}</p>
         </div>
         <p className="whitespace-pre-line rounded-lg bg-slate-50 p-3 text-sm">{scenario.input}</p>
         <details><summary className="cursor-pointer text-sm text-teal-800">شاهدهای سناریو</summary>
@@ -170,8 +191,9 @@ export default function EvaluationPage() {
             <button className={primaryClass} disabled={busy} onClick={() => void send({ action: 'run', id: scenario.id })}>اجرای جفتی همان مدل</button>
             <button className={secondaryClass} onClick={() => exportCsv(scenario)}>خروجی CSV</button>
           </div>
-          {scenario.metrics.map((metric) => <p className="rounded-lg bg-teal-50 p-2 text-sm" key={metric.mode}>
-            {metric.mode === 'with_retrieval' ? 'با بازیابی' : 'بدون بازیابی'} · نوع {metric.kindCorrect ? 'درست' : 'نادرست'} · شاهد {metric.evidenceCorrect ? 'درست' : 'نادرست'} · F1 تخصص {metric.teams.f1.toFixed(2)} · F1 فعالیت {metric.tasks.f1.toFixed(2)}
+          {scenario.metrics.map((metric,i) => <p className="rounded-lg bg-teal-50 p-2 text-sm" key={i}>
+            اجرای {Math.floor(i/2)+1} ·
+            {metric.mode === 'with_retrieval' ? 'با بازیابی' : 'بدون بازیابی'} · نوع {metric.kindCorrect ? 'درست' : 'نادرست'} · شاهد {metric.evidenceCorrect ? 'درست' : 'نادرست'} · F1 تخصص {metric.teams.f1.toFixed(2)} · F1 فعالیت {scenario.scheduleVersion ? metric.tasks.f1.toFixed(2) : 'قابل محاسبه نیست'}
           </p>)}
           <form className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={async (event) => {
             event.preventDefault();

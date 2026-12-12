@@ -381,6 +381,27 @@ export default function ProjectFilesPage() {
                         <span className="tabular-nums">{formatBytesPersian(v.sizeBytes)}</span>
                       </div>
                     </div>
+                    {canUpload && <details className="max-w-xs">
+                      <summary className="cursor-pointer py-2 text-teal-800">{v.taskIds ? 'دسترسی محدود' : 'همهٔ اعضای داخلی'} · تغییر دسترسی نسخه</summary>
+                      <form key={activeFile.id + ':' + v.version} className="space-y-2 rounded-lg border p-2" onSubmit={async event => {
+                        event.preventDefault();
+                        const fields = new FormData(event.currentTarget);
+                        const result = await apiFetch('/api/files', {method:'POST', headers:{'Content-Type':'application/json'},
+                          body:JSON.stringify({action:'scope_version',projectId,fileId:activeFile.id,version:v.version,
+                            taskIds: fields.get('scope') === 'all' ? null : fields.getAll('taskIds')})});
+                        if (!result.ok) {setError((await result.json()).error);return;}
+                        await refresh(); showToast('دسترسی نسخه ذخیره شد.');
+                      }}>
+                        <select name="scope" aria-label="دامنهٔ نمایش نسخه" defaultValue={v.taskIds ? 'tasks':'all'} className="w-full rounded border p-2">
+                          <option value="all">همهٔ اعضای داخلی</option><option value="tasks">مدیران اسناد، تأییدکنندگان و مجریان منتخب</option>
+                        </select>
+                        <p>در حالت محدود، فعالیت‌های مجاز را انتخاب کنید.</p>
+                        {state.tasks.filter(t => t.projectId === projectId).map(t => <label key={t.id} className="block">
+                          <input type="checkbox" name="taskIds" value={t.id} defaultChecked={v.taskIds?.includes(t.id)}/> {t.title}
+                        </label>)}
+                        <button className="rounded bg-teal-800 px-3 py-2 text-white">ذخیرهٔ دسترسی</button>
+                      </form>
+                    </details>}
                     <a
                       href={`/api/files/${activeFile.id}?version=${v.version}`}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:border-[#0E7C7B] hover:text-[#0E7C7B] w-fit"

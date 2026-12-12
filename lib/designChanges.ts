@@ -1,3 +1,4 @@
+import { canExecuteTask } from './rbac';
 import { randomUUID } from 'node:crypto';
 import { buildDecisionSchedulePreview, reviewDecisionAction } from './approvals';
 import { tokenizePersian } from './constructionRag';
@@ -140,7 +141,9 @@ export function updateReviewStatus(item: DesignCase, db: DatabaseState) {
   if (!item.verifiedBy || (item.condition && !item.conditionResolution)) {
     item.status = 'needs_evidence';
   } else if (!hasRequiredReviews(db, item)) {
-    item.status = 'in_review';
+    const missing = suggestedTeams(db, item).some(team => team.required &&
+      !item.reviews.some(r => r.teamId === team.teamId && r.reviewerId));
+    item.status = missing ? 'awaiting_assignment' : 'in_review';
   } else if (item.clientId && item.clientResponse?.result !== 'approved') {
     item.status = 'client_review';
   } else {
@@ -156,9 +159,10 @@ function toDecision(item: DesignCase, id?: string): DecisionItem {
     code: item.id.slice(0, 12),
     title: item.title,
     reason: item.description || item.title,
-    kind: 'change_request',
-    impactType: item.scheduleSpec ? 'schedule' : 'design',
-    proposedEffectLabel: item.scheduleSpec ? 'تغییر مصوب برنامه' : 'ابلاغ تصمیم طراحی',
+    reportId: item.reportId,
+    kind: item.kind === 'decision' ? 'decision' : 'change_request',
+    impactType: item.scheduleSpec ? 'schedule' : item.impactType === 'schedule' ? 'design' : item.impactType || 'design',
+    proposedEffectLabel: item.scheduleSpec ? 'تغییر مصوب برنامه' : 'بدون تغییر برنامه',
     sourceMeetingId: meeting?.meetingId,
     sourceSegmentId: meeting?.segmentId,
     affectedTaskId: item.scheduleSpec?.targetTaskId || item.taskLinks[0]?.taskId,
@@ -220,8 +224,16 @@ export function approveDesignCase(db: DatabaseState, item: DesignCase, userId: s
   }
   const tasks = projectDesignTasks(db, project.id);
   if (item.taskLinks.some((link) => !tasks.some((task) => task.id === link.taskId)) ||
-      (item.assigneeId && !hasProjectPermission(db, item.assigneeId, project.id, 'view_project'))) {
+      (item.assigneeId && !canExecuteTask(db, item.assigneeId, project.id))) {
     throw new DesignWorkflowError('فعالیت یا مسئول دیگر در پروژه در دسترس نیست.', 409);
+  }
+  if (item.scheduleSpec?.kind === 'add_task' && !item.assigneeId) {
+    throw new DesignWorkflowError('برای فعالیت جدید مسئول اجرا را مشخص کنید.', 409);
+  }
+  if (item.scheduleSpec?.targetTaskId && !item.assigneeId) {
+    const assigned = tasks.find(t => t.id === item.scheduleSpec?.targetTaskId)?.assigneeId;
+    if (!assigned || !canExecuteTask(db,assigned,project.id)) throw new DesignWorkflowError('مسئول فعالیت را مشخص کنید.',409);
+    item.assigneeId = assigned;
   }
   const decision = toDecision(item, `dec_${item.id}`);
   if (item.scheduleSpec) {
@@ -237,11 +249,15 @@ export function approveDesignCase(db: DatabaseState, item: DesignCase, userId: s
     if (!result.ok) throw new DesignWorkflowError(result.error, result.status);
   } else {
     db.decisions.unshift({ ...decision, status: 'approved', reviewedBy: userId, reviewedAt: new Date().toISOString() });
-    notifyCase(db, item, [item.authorId, ...(item.assigneeId ? [item.assigneeId] : [])], 'تصویب و ابلاغ تغییر');
+    notifyCase(db, item, [item.authorId, ...(item.assigneeId ? [item.assigneeId] : [])], 'تصویب پرونده');
+  }
+  if (item.clientId && item.clientId !== item.authorId) notifyCase(db,item,[item.clientId],'تصویب نهایی پرونده');
+  if (item.scheduleSpec && isPortalRole(getUserMembership(db,item.authorId,item.projectId)?.projectRole)) {
+    notifyCase(db,item,[item.authorId],'تصویب نهایی پرونده');
   }
   item.decisionId = decision.id;
   item.status = 'approved';
-  recordCaseEvent(item, userId, 'تصویب و ابلاغ');
+  recordCaseEvent(item, userId, 'تصویب پرونده');
 }
 
 export function parseResearchLabel(

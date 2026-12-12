@@ -1,4 +1,5 @@
 'use client';
+import { reviewQueue } from '@/lib/workflow';
 
 import React from 'react';
 import Link from 'next/link';
@@ -27,7 +28,7 @@ import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 export default function ProjectDashboardPage() {
   const params = useParams();
   const projectId = String(params?.id || '');
-  const { state, getUser } = useJointwork();
+  const { state, getUser, can } = useJointwork();
 
   if (!state) return null;
   const project = state.projects.find((p) => p.id === projectId);
@@ -57,20 +58,20 @@ export default function ProjectDashboardPage() {
         badge={<ProjectStatusLabel status={project.status} />}
         actions={
           <>
-            <Link
+            {can(projectId, 'assign_tasks') && <Link
               href={`/projects/${projectId}/tasks/new`}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-medium hover:bg-[#0A6261]"
             >
               <Plus className="w-4 h-4" />
               <span>ثبت کار جدید</span>
-            </Link>
-            <Link
+            </Link>}
+            {can(projectId, 'manage_roles') && <Link
               href={`/projects/${projectId}/edit`}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 hover:bg-slate-50"
             >
               <Edit3 className="w-4 h-4" />
               <span>ویرایش پروژه</span>
-            </Link>
+            </Link>}
           </>
         }
       />
@@ -79,7 +80,7 @@ export default function ProjectDashboardPage() {
 
       {/* 5-Stage Guided Project Lifecycle Stepper */}
       {(() => {
-        const pendingDecs = decisions.filter((d) => d.status === 'pending_review');
+        const pendingDecs = reviewQueue(state, projectId);
         const projectMembersCount = state.memberships.filter((m) => m.projectId === projectId).length;
         const lifecycleSteps: ErpProcessStep[] = [
           {
@@ -122,15 +123,15 @@ export default function ProjectDashboardPage() {
             id: 'approvals',
             label: 'تدارکات و تأییدیه‌ها',
             subtitle:
-              pendingDecs.length > 0
-                ? `${toPersianDigits(pendingDecs.length)} تغییر در انتظار`
+              pendingDecs.count > 0
+                ? `${toPersianDigits(pendingDecs.count)} مورد در انتظار`
                 : openDiscrepancies.length > 0
                   ? `${toPersianDigits(openDiscrepancies.length)} مغایرت خرید`
                   : 'بدون مورد باز',
             status:
               project.status === 'completed'
                 ? 'completed'
-                : pendingDecs.length > 0 || openDiscrepancies.length > 0
+                : pendingDecs.count > 0 || openDiscrepancies.length > 0
                   ? 'current'
                   : 'upcoming',
             href: `/approvals?projectId=${projectId}`,
@@ -138,7 +139,9 @@ export default function ProjectDashboardPage() {
         ];
 
         const nextStep =
-          projectMembersCount <= 1
+          pendingDecs.count ? {label:'بررسی موارد منتظر اقدام',description:'تصمیم‌ها، گزارش‌ها و تحویل‌های این پروژه',href:`/approvals?projectId=${projectId}`} :
+          !can(projectId,'assign_tasks') ? {label:'مشاهدهٔ کارهای من',description:'پیشرفت و تحویل کارهای محول‌شده',href:`/?projectId=${projectId}`} :
+          projectMembersCount <= 1 && can(projectId,'manage_members')
             ? {
                 label: 'افزودن اعضای پروژه از بانک افراد',
                 description: 'ابتدا اعضای کلیدی معماری، سازه و تدارکات این پروژه را از بانک افراد انتخاب کنید.',
@@ -189,7 +192,7 @@ export default function ProjectDashboardPage() {
           </div>
         </div>
 
-        <Link
+        {(can(projectId,'manage_procurement') || can(projectId,'verify_invoices')) && <Link
           href={`/projects/${projectId}/procurement`}
           className="bg-white border border-slate-200 rounded-xl p-5 hover:border-[#0E7C7B] transition-colors"
         >
@@ -203,7 +206,7 @@ export default function ProjectDashboardPage() {
           <div className="text-xs text-amber-700 mt-1 font-medium">
             {toPersianDigits(openDiscrepancies.length)} مغایرت در انتظار بررسی
           </div>
-        </Link>
+        </Link>}
 
         <Link
           href={`/projects/${projectId}/bim`}

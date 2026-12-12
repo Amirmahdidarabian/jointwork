@@ -10,16 +10,17 @@ export const DESIGN_ITEM_KINDS = {
 } as const;
 
 export type DesignItemKind = keyof typeof DESIGN_ITEM_KINDS;
-export type DesignCaseStatus = 'draft' | 'needs_evidence' | 'in_review' | 'client_review' | 'ready' | 'approved' | 'rejected' | 'revision';
+export type DesignCaseStatus = 'draft' | 'needs_evidence' | 'awaiting_assignment' | 'in_review' | 'client_review' | 'ready' | 'approved' | 'rejected' | 'revision';
 export type SpecialistOpinion = 'agree' | 'conditional' | 'disagree' | 'information_needed';
 
 export const DESIGN_CASE_STATUSES: Record<DesignCaseStatus, string> = {
   draft: 'پیش‌نویس',
   needs_evidence: 'نیازمند رفع ابهام',
+  awaiting_assignment: 'منتظر ارجاع مدیر',
   in_review: 'بررسی تخصصی',
   client_review: 'در انتظار کارفرما',
   ready: 'آمادهٔ تصویب',
-  approved: 'مصوب و ابلاغ‌شده',
+  approved: 'تصویب شده',
   rejected: 'ردشده',
   revision: 'نیازمند اصلاح',
 };
@@ -91,6 +92,11 @@ export interface DesignCase {
   reviews: DesignCaseReview[];
   taskLinks: DesignTaskLink[];
   linkedScheduleVersion?: number;
+  reportId?: string;
+  reportVersion?: number;
+  messageId?: string;
+  location?: string;
+  impactType?: import('./types').DecisionImpactType;
   bimLink?: { versionId: BimModelVersion['id']; elementId: string };
   scheduleSpec?: ScheduleChangeSpec;
   preview?: ScheduleImpactPreview;

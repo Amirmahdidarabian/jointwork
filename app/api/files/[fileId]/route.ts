@@ -1,3 +1,4 @@
+import { canReadVersion } from '@/lib/rbac';
 import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
@@ -31,7 +32,7 @@ export async function GET(
 
   const url = new URL(req.url);
   const versionParam = url.searchParams.get('version');
-  let versionEntry = file.versions[0];
+  let versionEntry = file.versions.find(v => v.version === file.currentVersion) || file.versions[0];
   if (versionParam !== null && versionParam.trim() !== '') {
     const requestedVersion = Number(versionParam);
     if (!Number.isInteger(requestedVersion) || requestedVersion < 1) {
@@ -48,6 +49,9 @@ export async function GET(
     return NextResponse.json({ error: 'نسخه فایل در دسترس نیست.' }, { status: 404 });
   }
 
+  if (!canReadVersion(db, access.user.id, file.projectId, file.id, versionEntry.version)) {
+    return NextResponse.json({error:'مجوز این نسخه را ندارید.'}, {status:403});
+  }
   const opened = openUploadedFileStream(versionEntry.storageKey);
   if (!opened) {
     return NextResponse.json({ error: 'فایل فیزیکی در مخزن یافت نشد.' }, { status: 404 });

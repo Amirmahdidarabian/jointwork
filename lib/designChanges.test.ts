@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { approveDesignCase, compareResearchLabels, refreshDesignPreview, searchDesignDocuments, updateReviewStatus } from './designChanges';
 import type { DesignCase, DesignDocumentPage } from './designChangeTypes';
 import { getTeamParty, organizationTeams, ORGANIZATION_UNITS, positionsForTeam, PROJECT_PARTIES } from './projectOrganization';
-import { hasProjectPermission } from './rbac';
+import { captureSchedule } from './db';
+import { projectDestination, reviewQueue } from './workflow';
+import { canReadVersion, visibleNotifications, canExecuteTask, hasProjectPermission } from './rbac';
 import { createSeedDatabase } from './seed';
 
 const projectId = 'prj_aftab';
@@ -66,7 +68,7 @@ test('condition, required review and matching Gantt version gate the first sched
   assert.equal(item.status, 'needs_evidence');
   item.conditionResolution = 'تراز کنترل شد.';
   updateReviewStatus(item, db);
-  assert.equal(item.status, 'in_review');
+  assert.equal(item.status, 'awaiting_assignment');
   assert.throws(() => approveDesignCase(db, item, managerId), /پاسخ‌های لازم/);
   item.reviews.push({ teamId: team.teamId, reviewerId: team.userId, required: true, opinion: 'agree' });
   updateReviewStatus(item, db);
@@ -77,6 +79,8 @@ test('condition, required review and matching Gantt version gate the first sched
   assert.throws(() => approveDesignCase(db, item, managerId), /نسخهٔ گانت/);
   const version = project.scheduleVersion;
   refreshDesignPreview(db, item);
+  assert.throws(() => approveDesignCase(db, item, managerId), /مسئول اجرا/);
+  item.assigneeId = team.userId;
   approveDesignCase(db, item, managerId);
   approveDesignCase(db, item, managerId);
   assert.equal(project.scheduleVersion, version + 1);
@@ -94,4 +98,85 @@ test('research metrics compare evidence, type and sets of teams and tasks', () =
   assert.equal(metrics.teams.f1, 2 / 3);
   assert.equal(metrics.tasks.f1, 0.5);
   assert.deepEqual(metrics.tasks.extra, ['task-3']);
+});
+
+test('switching projects preserves the module but never a previous record', () => {
+  for (const path of ['tasks/tsk_1/delay','meetings/m1','decisions/c1','files/evidence']) {
+    assert.equal(projectDestination('/projects/old/'+path,'new-id'),'/projects/new-id/'+path.split('/')[0]);
+  }
+  assert.equal(projectDestination('/reports/1','next'),'/projects/next/reports');
+  assert.equal(projectDestination('/approvals','next'),'/approvals?projectId=next');
+});
+
+test('approval queue counts only actionable items for the current project and role', () => {
+  const db = createSeedDatabase();
+  const state = {rolePermissions:db.rolePermissions, myRoles:{[projectId]:'project_manager' as const},
+    tasks:[{...db.tasks[0],projectId,status:'pending_review' as const}], reports:[], decisions:[],
+    designInbox:[{id:'case',title:'case',projectId,status:'ready' as const,actionable:true,
+      reviewer:false, manager:true,author:false,assignee:false}]};
+  assert.equal(reviewQueue(state).count,2);
+  assert.equal(reviewQueue(state,'different').count,0);
+  state.designInbox[0].actionable = false;
+  assert.equal(reviewQueue(state,projectId).count,1);
+  assert.equal(reviewQueue({...state,myRoles:{[projectId]:'team_member'}}).count,0);
+});
+
+test('approval of a financial case leaves the Gantt and its version untouched', () => {
+  const db = createSeedDatabase();
+  const before = JSON.stringify([db.projects,db.tasks]);
+  const item = makeCase();
+  item.condition = '';
+  item.verifiedBy = managerId;
+  item.impactType = 'cost';
+  item.reportId = 'rep_1';
+  updateReviewStatus(item,db);
+  approveDesignCase(db,item,managerId);
+  assert.equal(JSON.stringify([db.projects,db.tasks]),before);
+  assert.equal(db.decisions[0].reportId,item.reportId);
+  assert.equal(db.decisions[0].impactType,'cost');
+  assert.equal(db.decisions[0].scheduleSpec,undefined);
+});
+
+test('client notification is restricted to the referred case, and never grants task privileges', () => {
+  const db = createSeedDatabase();
+  const userId = 'usr_reza';
+  db.memberships.find(m => m.userId === userId && m.projectId === projectId)!.projectRole = 'client';
+  assert.equal(canExecuteTask(db,userId,projectId),false);
+  const item = makeCase();
+  item.clientId = userId;
+  db.designCases = [item];
+  db.notifications = ['other',item.id].map(id => ({id,userId,projectId,title:'نظر',body:'متن مشترک',
+    category:'decision',linkHref:`/projects/${projectId}/client#${id}`,read:false,createdAt:referenceAt}));
+  assert.deepEqual(visibleNotifications(db,userId).map(n => n.id),[item.id]);
+  item.clientId = undefined;
+  assert.deepEqual(visibleNotifications(db,userId),[]);
+});
+
+test('file access follows version-specific task assignment', () => {
+  const db = createSeedDatabase();
+  const file = db.files.find(f => f.id === 'fil_1')!;
+  const version = file.versions[0];
+  const task = db.tasks.find(t => t.projectId === projectId)!;
+  version.taskIds = [task.id];
+  task.assigneeId = 'usr_reza';
+  assert.equal(canReadVersion(db,'usr_reza',projectId,file.id,version.version),true);
+  task.assigneeId = 'usr_parsa';
+  assert.equal(canReadVersion(db,'usr_reza',projectId,file.id,version.version),false);
+  assert.equal(canReadVersion(db,managerId,projectId,file.id,version.version),true);
+});
+
+test('historical task names survive later schedule updates and duplicate captures', () => {
+  const db = createSeedDatabase();
+  captureSchedule(db,referenceAt);
+  const project = db.projects.find(p => p.id === projectId)!;
+  const task = db.tasks.find(t => t.projectId === projectId)!;
+  const old = task.title;
+  project.scheduleVersion++;
+  task.title = 'تغییر نام';
+  captureSchedule(db,'2026-12-02T11:00:00Z');
+  captureSchedule(db,'2026-12-02T11:30:00Z');
+  const list = db.scheduleHistory!.filter(h => h.projectId === projectId);
+  assert.equal(list.length,2);
+  assert.equal(list[0].tasks.find(t => t.id === task.id)?.title,old);
+  assert.equal(list[1].tasks.find(t => t.id === task.id)?.title,task.title);
 });

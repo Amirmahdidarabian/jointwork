@@ -63,7 +63,7 @@ export interface JointworkState {
   aiSettings: AiProviderSettings;
   users: User[];
   projects: Project[];
-  designInbox?: { id: string; projectId: string; title: string; status: import('@/lib/designChangeTypes').DesignCaseStatus; reviewer: boolean; assignee: boolean; manager: boolean; author: boolean }[];
+  designInbox?: { reportId?: string; decisionId?: string; location?: string; actionable: boolean; id: string; projectId: string; title: string; status: import('@/lib/designChangeTypes').DesignCaseStatus; reviewer: boolean; assignee: boolean; manager: boolean; author: boolean }[];
   portalProjects?: { id: string; title: string; role: 'client' | 'partner' }[];
   teams: ProjectTeam[];
   memberships: ProjectMembership[];

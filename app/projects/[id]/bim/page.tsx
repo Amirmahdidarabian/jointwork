@@ -279,6 +279,17 @@ export default function ProjectBimPage() {
     [state?.decisions, projectId]
   );
 
+  const openedLink = useRef('');
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const version = versions.find(v => v.id === params.get('versionId'));
+    const element = params.get('elementId');
+    if (!element || !version || !version.elements.some(e => e.globalId === element) || openedLink.current === window.location.href) return;
+    openedLink.current = window.location.href;
+    setSelectedVersionId(version.id);
+    setSelectedIds([element]);
+    setIsolatedIds([element]);
+  }, [versions]);
   const activeVersion = versions.find((v) => v.id === selectedVersionId) || versions[0] || null;
   const activeVersionKey = activeVersion ? `${activeVersion.id}:${activeVersion.elements.length}` : '';
   const activeDraft = draftState && draftState.versionKey === activeVersionKey ? draftState : null;

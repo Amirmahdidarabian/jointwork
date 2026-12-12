@@ -62,8 +62,8 @@ export default function OrganizationPage() {
         </form>
       </details>}
       {PROJECT_PARTIES.map((party) => (
-        <section key={party.id} className="space-y-3">
-          <h2 className="border-r-4 border-teal-700 pr-3 text-base font-bold">{party.label}</h2>
+        <details key={party.id} className="space-y-3 rounded-xl border bg-white p-3">
+          <summary className="cursor-pointer text-sm font-bold text-teal-900">{party.label} · {teams.filter(t => getTeamParty(t) === party.id).length} واحد · {memberships.filter(m => teams.some(t => t.id === m.teamId && getTeamParty(t) === party.id)).length} نفر</summary>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {teams.filter((team) => getTeamParty(team) === party.id).map((team) => {
               const members = memberships.filter((member) => member.teamId === team.id);
@@ -86,7 +86,7 @@ export default function OrganizationPage() {
               </article>;
             })}
           </div>
-        </section>
+        </details>
       ))}
     </div>
   );

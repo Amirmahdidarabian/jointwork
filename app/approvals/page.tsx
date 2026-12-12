@@ -1,4 +1,7 @@
 'use client';
+import { reviewQueue } from '@/lib/workflow';
+import { canExecuteTask } from '@/lib/rbac';
+
 
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
@@ -42,7 +45,7 @@ function ApprovalsInboxContent() {
   const [selectedReportId, setSelectedReportId] = useState(initialReportId);
 
   const [assigneeOverrides, setAssigneeOverrides] = useState<Record<string, string>>({});
-  const [reasonText, setReasonText] = useState('');
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,6 +72,11 @@ function ApprovalsInboxContent() {
 
   if (!state) return null;
 
+  const queue = reviewQueue(state, projectFilter);
+  const current = tab === 'decisions' ? activeDecision : activeReport;
+  const key = [state.currentUser.id, current?.projectId, tab, current?.id].join(':');
+  const reasonText = reasons[key] || '';
+  const setReasonText = (value: string) => setReasons(prev => ({...prev, [key]: value}));
   const usersMap = new Map(state.users.map((u) => [u.id, u.fullName]));
 
   const refreshDecisionPreview = async (decisionId: string, projectId: string) => {
@@ -108,7 +116,7 @@ function ApprovalsInboxContent() {
           projectId: activeDecision.projectId,
           action,
           reason: reasonText.trim() || undefined,
-          assigneeId: assigneeOverride || activeDecision.proposedAssigneeId,
+          assigneeId: assigneeOverride || undefined,
           expectedScheduleVersion: activeDecision.lastPreview?.baseScheduleVersion,
           idempotencyKey: `approve:${activeDecision.id}:v${activeDecision.lastPreview?.baseScheduleVersion ?? 0}`,
         }),
@@ -127,7 +135,7 @@ function ApprovalsInboxContent() {
         showToast(
           json.idempotentReplay
             ? 'این تغییر پیش‌تر تأیید و اعمال شده بود (بدون ثبت تکراری).'
-            : 'تغییر تأیید شد، کار و تاریخ‌های جدید در گانت اعمال گردید و اعلان ارسال شد.'
+            : !activeDecision.scheduleSpec ? 'تصمیم بدون تغییر برنامه تأیید شد.' : 'تغییر تأیید شد، کار و تاریخ‌های جدید در گانت اعمال گردید و اعلان ارسال شد.'
         );
       } else {
         showToast(action === 'rejected' ? 'درخواست تغییر با دلیل ثبت‌شده رد شد.' : 'درخواست اصلاح ثبت و به ثبت‌کننده اعلام شد.');
@@ -231,16 +239,17 @@ function ApprovalsInboxContent() {
         }
       />
 
-      {state.designInbox?.some((item) => item.manager && (projectFilter === 'all' || item.projectId === projectFilter)
-        && !['approved', 'rejected'].includes(item.status)) && <section className="space-y-2 rounded-xl border bg-white p-4">
-        <h2 className="font-bold">پرونده‌های تغییر و تأییدهای جدید</h2>
-        {state.designInbox.filter((item) => item.manager && (projectFilter === 'all' || item.projectId === projectFilter)
-          && !['approved', 'rejected'].includes(item.status)).map((item) => <div key={item.id} className="flex items-center justify-between gap-2 border-t py-2 text-sm">
-          <Link className="text-teal-800 hover:underline" href={`/projects/${item.projectId}/decisions/${item.id}`}>{item.title}</Link>
-          <CaseStatus status={item.status} />
-        </div>)}
-      </section>}
-
+      <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
+        <h2 className="font-bold">در انتظار اقدام من · {toPersianDigits(queue.count)}</h2>
+        {queue.cases.map(item => <Link className="flex items-center justify-between gap-2 border-t py-3 text-sm text-teal-800" key={item.id} href={`/projects/${item.projectId}/decisions/${item.id}`}>
+          <span>{item.title} · {getProject(item.projectId)?.title}</span><CaseStatus status={item.status} /></Link>)}
+        {queue.tasks.map(t => <Link className="block border-t py-3 text-sm text-teal-800" key={t.id} href={`/projects/${t.projectId}/tasks/${t.id}`}>
+          تأیید تحویل · {t.title} · {getUser(t.assigneeId)?.fullName}</Link>)}
+        {queue.decisions.map(d => <button className="block w-full border-t py-3 text-right text-sm text-teal-800" key={d.id} onClick={() => {setTab('decisions');setSelectedDecisionId(d.id);document.getElementById('review-detail')?.scrollIntoView();}}>تصمیم · {d.title}</button>)}
+        {queue.reports.map(r => <button className="block w-full border-t py-3 text-right text-sm text-teal-800" key={r.id} onClick={() => {setTab('reports');setSelectedReportId(r.id);document.getElementById('review-detail')?.scrollIntoView();}}>گزارش · {r.title}</button>)}
+        {!queue.count && <p className="text-sm text-slate-600">همهٔ موارد بررسی شده‌اند.</p>}
+      </section>
+      <div id="review-detail" className="scroll-mt-20" />
       <ErpProcessStepper
         title="مراحل ۳ گانه بررسی و تصمیم‌گیری"
         steps={[
@@ -268,7 +277,7 @@ function ApprovalsInboxContent() {
             label: 'ثبت تصمیم نهایی و ابلاغ',
             subtitle:
               activeDecision?.status === 'approved'
-                ? 'تأیید و روی گانت اعمال شد'
+                ? activeDecision.scheduleSpec ? 'تأیید و روی گانت اعمال شد' : 'تأیید بدون تغییر گانت'
                 : activeDecision?.status === 'rejected'
                   ? 'رد شده با دلیل مستند'
                   : 'تأیید یکتا / رد / اصلاح',
@@ -289,7 +298,7 @@ function ApprovalsInboxContent() {
             tab === 'decisions' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600'
           }`}
         >
-          درخواست‌های تغییر و تصمیم‌ها ({toPersianDigits(decisions.filter((d) => d.status === 'pending_review').length)} در انتظار)
+          درخواست‌های تغییر و تصمیم‌ها ({toPersianDigits(queue.decisions.length + queue.cases.length)} در انتظار)
         </button>
         <button
           type="button"
@@ -298,7 +307,7 @@ function ApprovalsInboxContent() {
             tab === 'reports' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600'
           }`}
         >
-          گزارش‌های ارسالی و بازنگری‌شده ({toPersianDigits(reports.filter((r) => r.status === 'pending_review').length)} در انتظار)
+          گزارش‌های ارسالی و بازنگری‌شده ({toPersianDigits(queue.reports.length)} در انتظار)
         </button>
       </div>
 
@@ -419,7 +428,7 @@ function ApprovalsInboxContent() {
                     )}
                   </div>
 
-                  {/* Deterministic Schedule Impact Summary */}
+                  {activeDecision.scheduleSpec && (
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-bold text-[#0F2537]">
@@ -510,6 +519,7 @@ function ApprovalsInboxContent() {
                     ) : null}
                   </div>
 
+                  )}
                   {/* Linked BIM Change Cost Estimate Card */}
                   {activeLinkedEstimate && (
                     <div className="bg-[#F0FAF8] border border-[#99DDD6] rounded-xl p-4 space-y-3">
@@ -593,7 +603,7 @@ function ApprovalsInboxContent() {
                     can(activeDecision.projectId, 'approve_changes') && (
                       <div className="pt-3 border-t border-slate-100 space-y-3">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
+                          {activeDecision.scheduleSpec && <div>
                             <label
                               htmlFor="appr-assignee"
                               className="block text-xs font-semibold text-slate-700 mb-1"
@@ -611,13 +621,14 @@ function ApprovalsInboxContent() {
                               }
                               className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
                             >
-                              {state.users.map((u) => (
+                              <option value="">انتخاب مجری</option>
+                              {state.users.filter(u => canExecuteTask(state, u.id, activeDecision.projectId)).map((u) => (
                                 <option key={u.id} value={u.id}>
                                   {u.fullName} — {u.jobTitle}
                                 </option>
                               ))}
                             </select>
-                          </div>
+                          </div>}
                           <div>
                             <label
                               htmlFor="appr-reason"
@@ -628,7 +639,7 @@ function ApprovalsInboxContent() {
                             <input
                               id="appr-reason"
                               type="text"
-                              value={reasonText}
+                              key={key} value={reasonText}
                               onChange={(e) => setReasonText(e.target.value)}
                               placeholder="توضیح یا دلیل برای ثبت در تاریخچه..."
                               className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
@@ -644,7 +655,7 @@ function ApprovalsInboxContent() {
                             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0A6261] disabled:opacity-50"
                           >
                             <CheckCircle2 className="w-4 h-4" />
-                            <span>تأیید و اعمال در گانت</span>
+                            <span>{activeDecision.scheduleSpec ? 'تأیید و اعمال در گانت' : 'تأیید بدون تغییر گانت'}</span>
                           </button>
                           <button
                             type="button"
@@ -780,7 +791,7 @@ function ApprovalsInboxContent() {
                     <input
                       id="rep-rev-reason"
                       type="text"
-                      value={reasonText}
+                      key={key} value={reasonText}
                       onChange={(e) => setReasonText(e.target.value)}
                       placeholder="مثلاً: لطفاً جزئیات مقطع سقف راهرو را به گزارش اضافه کنید..."
                       className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"

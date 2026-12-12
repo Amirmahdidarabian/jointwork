@@ -1,3 +1,4 @@
+import { canExecuteTask, canReadVersion } from '@/lib/rbac';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { AIProviderError, extractDesignDrafts } from '@/lib/ai';
@@ -70,7 +71,7 @@ function portalCase(db: DatabaseState, item: DesignCase, userId: string) {
     reviews: item.reviews.filter((review) => (review.reviewerId === userId || review.delegatedToId === userId)),
     teammates: Object.fromEntries(item.reviews.filter((review) => review.reviewerId === userId).map((review) => [
       review.teamId, db.memberships.filter((member) =>
-        member.projectId === item.projectId && member.teamId === review.teamId && member.userId !== userId
+        member.projectId === item.projectId && member.teamId === review.teamId && member.projectRole !== 'client' && member.userId !== userId
       ).map((member) => ({ id: member.userId, label: db.users.find((entry) => entry.id === member.userId)?.fullName || 'عضو تیم' })),
     ])),
   };
@@ -108,21 +109,21 @@ export function GET(req: NextRequest) {
         cases: cases.map((item) => portalCase(auth.db, item, auth.user.id)),
       });
     }
+    const readable = (fileId:string, version:number) => canReadVersion(auth.db,auth.user.id,projectId,fileId,version);
+    const redact = (item:DesignCase) => ({...item, evidence: item.evidence.filter(e =>
+      e.type === 'meeting' ? access.canMeetings : e.type !== 'document' || readable(e.fileId, e.version))});
     const selected = caseId ? cases[0] : undefined;
     const query = asText(req.nextUrl.searchParams.get('q'), 200) || selected?.title;
     return NextResponse.json({
       project: { id: projectId, title: access.project.title, scheduleVersion: access.project.scheduleVersion },
-      cases: cases.map((item) => access.canMeetings ? item : {
-        ...item, evidence: item.evidence.filter((evidence) => evidence.type !== 'meeting'),
-      }),
-      references: selected && query ? searchDesignDocuments(auth.db, projectId, selected.referenceAt, query) : [],
-      recommendations: selected
-        ? { teams: suggestedTeams(auth.db, selected), tasks: access.canMeetings ? suggestedTasks(auth.db, selected) :
-            suggestedTasks(auth.db, { ...selected, evidence: selected.evidence.filter((evidence) => evidence.type !== 'meeting') }) }
-        : undefined,
+      cases: cases.map(redact),
+      references: selected && query ? searchDesignDocuments(auth.db, projectId, selected.referenceAt, query)
+        .filter(p => readable(p.fileId, p.version)) : [],
+      recommendations: selected ? {teams:suggestedTeams(auth.db, selected), tasks:suggestedTasks(auth.db, redact(selected))} : undefined,
       pages: access.canFiles
         ? (auth.db.designDocumentPages ?? []).filter((page) => page.projectId === projectId).map((entry) => {
-            const { text: _, ...page } = entry;
+            const page: Partial<typeof entry> = {...entry};
+            delete page.text;
             return { ...page, citation: documentCitation(auth.db, entry) };
           })
         : [],
@@ -214,7 +215,28 @@ export async function POST(req: NextRequest) {
         const description = requireText(body.description, 3000, 'شرح یا متن درخواست را وارد کنید.');
         const evidence: DesignEvidence[] = [];
         let referenceAt = now;
-        if (body.meetingId || body.segmentId) {
+        const report = access.internal && body.reportId
+          ? db.reports.find(r => r.id === body.reportId && r.projectId === projectId) : undefined;
+        const message = access.internal && body.messageId
+          ? db.chatMessages.find(m => m.id === body.messageId && m.projectId === projectId &&
+              db.chatChannels.some(c => c.id === m.channelId && c.participantIds.includes(auth.user.id))) : undefined;
+        if (body.reportId && (!report || report.version !== body.reportVersion)) {
+          throw new DesignWorkflowError('نسخهٔ گزارش تغییر کرده یا در دسترس نیست. گزارش را دوباره باز کنید.', 409);
+        }
+        if (body.messageId && !message?.text) throw new DesignWorkflowError('پیام در دسترس نیست.', 403);
+        if (message?.text) {
+          referenceAt = message.createdAt;
+          evidence.push({type: 'request', authorId: message.senderId, quote: message.text});
+        } else if (report) {
+          referenceAt = report.updatedAt || report.createdAt;
+          evidence.push({type: 'request', authorId: report.authorId, quote: report.summary || report.title});
+          const meeting = access.canMeetings && db.meetings.find(m => m.id === report.sourceMeetingId && m.projectId === projectId);
+          if (meeting) {
+            const segment = meeting.transcriptSegments.find(s => s.id === report.sourceSegmentId);
+            if (segment) evidence.push({type: 'meeting', meetingId: meeting.id, segmentId: segment.id,
+              startSec: segment.startSec, endSec: segment.endSec, quote: segment.text});
+          }
+        } else if (body.meetingId || body.segmentId) {
           if (!access.canMeetings) throw new DesignWorkflowError('به متن جلسه دسترسی ندارید.', 403);
           const meeting = db.meetings.find((entry) => entry.id === body.meetingId && entry.projectId === projectId);
           const segment = meeting?.transcriptSegments.find((entry) => entry.id === body.segmentId);
@@ -231,9 +253,28 @@ export async function POST(req: NextRequest) {
           kind: kind as DesignItemKind, condition, referenceAt, evidence, status: 'draft', reviews: [], taskLinks: [],
           sharedSummary: access.role === 'client' ? description : undefined,
           createdAt: now, updatedAt: now, history: [] };
+        item.reportId = report?.id;
+        item.reportVersion = report?.version;
+        item.messageId = message?.id;
+        item.location = asText(body.location, 200);
+        if (access.internal && ['schedule','cost','design','coordination'].includes(body.impactType)) {
+          item.impactType = body.impactType;
+          if (item.impactType === 'schedule') {
+            const target = asText(body.targetTaskId, 120);
+            const assignee = asText(body.assigneeId, 120);
+            if (assignee && !canExecuteTask(db, assignee, projectId)) throw new DesignWorkflowError('مجری در این پروژه مجاز نیست.');
+            item.assigneeId = assignee || undefined;
+            item.taskLinks = target ? [{ taskId: target, reason: description.slice(0,450) }] : [];
+            item.scheduleSpec = readScheduleSpec({operation: target ? 'extend_task' : 'add_task',
+              days: body.days, targetTaskId: target, taskTitle: title}, projectDesignTasks(db, projectId), target ? [target] : []);
+            item.linkedScheduleVersion = access.project.scheduleVersion;
+            refreshDesignPreview(db, item);
+          }
+        }
         recordCaseEvent(item, auth.user.id, 'ثبت پیش‌نویس');
         (db.designCases ??= []).unshift(item);
-        if (access.role === 'client') notifyCase(db, item, [access.project.managerId], 'درخواست جدید کارفرما');
+        if (auth.user.id !== access.project.managerId) notifyCase(db, item, [access.project.managerId],
+          access.role === 'client' ? 'درخواست جدید کارفرما' : 'درخواست جدید برای بررسی');
         return { id: item.id };
       }
 
@@ -251,12 +292,12 @@ export async function POST(req: NextRequest) {
         item.condition = asText(body.condition, 600);
         if (item.kind === 'conditional' && !item.condition) throw new DesignWorkflowError('شرط گفته را وارد کنید.');
         const request = item.evidence.find((entry) => entry.type === 'request' && entry.authorId === auth.user.id);
-        if (request) request.quote = item.description;
+        if (request && !item.messageId && !item.reportId) request.quote = item.description;
         if (access.role === 'client') item.sharedSummary = item.description;
         item.verifiedBy = undefined;
         item.verifiedAt = undefined;
         item.conditionResolution = undefined;
-        item.reviews = item.reviews.map(({ opinion: _, note: __, respondedAt: ___, memberNote: ____, ...review }) => review);
+        item.reviews = item.reviews.map(({teamId, reviewerId, delegatedToId, required}) => ({teamId, reviewerId, delegatedToId, required}));
         updateReviewStatus(item, db);
         recordCaseEvent(item, auth.user.id, 'ویرایش شرح یا شرط');
         return { ok: true };
@@ -269,7 +310,7 @@ export async function POST(req: NextRequest) {
         }
         if (action === 'delegate_review') {
           const delegate = getUserMembership(db, body.memberId, projectId);
-          if (review.reviewerId !== auth.user.id || !delegate || delegate.teamId !== review.teamId || delegate.userId === auth.user.id) {
+          if (review.reviewerId !== auth.user.id || !delegate || delegate.projectRole === 'client' || delegate.teamId !== review.teamId || delegate.userId === auth.user.id) {
             throw new DesignWorkflowError('مسئول بررسی فقط می‌تواند به عضو دیگری از همین تیم ارجاع دهد.', 403);
           }
           review.delegatedToId = delegate.userId;
@@ -384,13 +425,14 @@ export async function POST(req: NextRequest) {
           links.set(id, requireText(link?.reason, 450, 'برای هر پیوند دلیل بنویسید.'));
         }
         const assignee = asText(body.assigneeId, 120);
-        if (assignee && !hasProjectPermission(db, assignee, projectId, 'view_project')) {
+        if (assignee && !canExecuteTask(db, assignee, projectId)) {
           throw new DesignWorkflowError('مسئول اجرا باید عضو داخلی پروژه باشد.');
         }
         const spec = readScheduleSpec(body, tasks, [...links.keys()]);
+        if (spec?.kind === 'add_task' && !assignee) throw new DesignWorkflowError('برای فعالیت جدید مسئول اجرا را انتخاب کنید.');
         item.taskLinks = [...links].map(([taskId, reason]) => ({ taskId, reason }));
         item.linkedScheduleVersion = access.project.scheduleVersion;
-        item.assigneeId = assignee || undefined;
+        item.assigneeId = assignee || tasks.find(t => t.id === spec?.targetTaskId)?.assigneeId || undefined;
         item.scheduleSpec = spec;
         refreshDesignPreview(db, item);
         recordCaseEvent(item, auth.user.id, 'ثبت پیوند فعالیت‌ها و پیش‌نمایش', `نسخه ${access.project.scheduleVersion}`);
@@ -404,6 +446,10 @@ export async function POST(req: NextRequest) {
       } else if (action === 'request_client') {
         if (!item.verifiedBy || (item.condition && !item.conditionResolution) || !hasRequiredReviews(db, item)) {
           throw new DesignWorkflowError('شاهد و نظرهای لازم را قبل از ارسال به کارفرما کامل کنید.');
+        }
+        if (item.scheduleSpec && !item.assigneeId && !db.tasks.some(t => t.projectId === projectId &&
+          t.id === item.scheduleSpec?.targetTaskId && t.assigneeId && canExecuteTask(db,t.assigneeId,projectId))) {
+          throw new DesignWorkflowError('مسئول اجرا را پیش از ارجاع تعیین کنید.');
         }
         const client = getUserMembership(db, body.clientId, projectId);
         if (!client || client.projectRole !== 'client') throw new DesignWorkflowError('کارفرمای مجاز این پروژه را انتخاب کنید.');

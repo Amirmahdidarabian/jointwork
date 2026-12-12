@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useJointwork } from './JointworkProvider';
 import { PageHeader, ErrorBanner } from './ui/JointworkPrimitives';
+import { ORGANIZATION_UNITS, rolesForParty } from '@/lib/projectOrganization';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
 import { getTodayISODate } from '@/lib/jalali';
 import type { Project, ProjectRole, ProjectStatus } from '@/lib/types';
@@ -38,9 +39,12 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
 
   // Optional initial team assignment from Organization People Bank (for new projects)
   const [initialMembers, setInitialMembers] = useState<
-    Array<{ userId: string; projectRole: ProjectRole }>
+    Array<{ userId: string; projectRole: ProjectRole; unitId:string; positionTitle:string }>
   >([]);
   const [pickUserId, setPickUserId] = useState('');
+  const [unitId,setUnitId] = useState('architecture');
+  const [position,setPosition] = useState('');
+  const unit = ORGANIZATION_UNITS.find(u => u.id === unitId)!;
   const [pickRole, setPickRole] = useState<ProjectRole>('team_member');
 
   const [saving, setSaving] = useState(false);
@@ -145,7 +149,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
 
   const handleAddInitialMember = () => {
     if (!pickUserId) return;
-    setInitialMembers((prev) => [...prev, { userId: pickUserId, projectRole: pickRole }]);
+    setInitialMembers((prev) => [...prev, { userId: pickUserId, projectRole: pickRole, unitId, positionTitle:position }]);
     setPickUserId('');
   };
 
@@ -394,7 +398,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <select
                 aria-label="انتخاب فرد از بانک افراد"
                 value={pickUserId}
@@ -408,13 +412,23 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
                   </option>
                 ))}
               </select>
+              <select aria-label="واحد پروژه" value={unitId} className="min-w-0 rounded-lg border bg-white p-2 text-xs"
+                onChange={e => {
+                  const next = ORGANIZATION_UNITS.find(u => u.id === e.target.value)!;
+                  setUnitId(next.id); setPosition('');
+                  setPickRole(next.party === 'contractor' ? 'team_member' : rolesForParty(next.party)[0]);
+                }}>
+                {ORGANIZATION_UNITS.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+              <input className="min-w-0 rounded-lg border p-2 text-xs" list="initial-positions" value={position} onChange={e=>setPosition(e.target.value)} aria-label="سمت در واحد" placeholder="سمت در واحد"/>
+              <datalist id="initial-positions">{unit.positions.map(p => <option key={p} value={p}/>)}</datalist>
               <select
                 aria-label="نقش فرد در پروژه"
                 value={pickRole}
                 onChange={(e) => setPickRole(e.target.value as ProjectRole)}
                 className="sm:w-44 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
               >
-                {(Object.keys(PROJECT_ROLE_LABELS) as ProjectRole[]).map((roleKey) => (
+                {rolesForParty(unit.party).map((roleKey) => (
                   <option key={roleKey} value={roleKey}>
                     {PROJECT_ROLE_LABELS[roleKey]}
                   </option>
@@ -442,7 +456,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
                       className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs"
                     >
                       <span className="font-semibold text-[#0F2537]">{u.fullName}</span>
-                      <span className="text-slate-500">({PROJECT_ROLE_LABELS[m.projectRole]})</span>
+                      <span className="text-slate-500">{ORGANIZATION_UNITS.find(u => u.id === m.unitId)?.name} · {m.positionTitle || u.jobTitle} ({PROJECT_ROLE_LABELS[m.projectRole]})</span>
                       <button
                         type="button"
                         aria-label={`حذف ${u.fullName}`}

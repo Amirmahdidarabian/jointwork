@@ -1,6 +1,9 @@
 'use client';
+import { canExecuteTask } from '@/lib/rbac';
+
 
 import React, { useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Plus, Sparkles } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
@@ -15,6 +18,7 @@ import { formatJalaliDate } from '@/lib/jalali';
 import type { DecisionImpactType, DecisionKind, ScheduleChangeSpec } from '@/lib/types';
 
 export function DecisionsView({ scopedProjectId }: { scopedProjectId?: string }) {
+  const router = useRouter();
   const { state, getUser, getProject, apiFetch, refresh, showToast } = useJointwork();
 
   const [projectId, setProjectId] = useState(scopedProjectId || '');
@@ -22,7 +26,7 @@ export function DecisionsView({ scopedProjectId }: { scopedProjectId?: string })
 
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<DecisionKind>('change_request');
-  const [impactType, setImpactType] = useState<DecisionImpactType>('schedule');
+  const [impactType, setImpactType] = useState<DecisionImpactType>('design');
   const [reason, setReason] = useState('');
   const [affectedTaskId, setAffectedTaskId] = useState('');
   const [durationDeltaDays, setDurationDeltaDays] = useState(2);
@@ -79,44 +83,19 @@ export function DecisionsView({ scopedProjectId }: { scopedProjectId?: string })
     if (!title.trim() || !reason.trim()) return;
     setSaving(true);
     try {
-      const days = Number(durationDeltaDays) || 2;
-      const scheduleSpec: ScheduleChangeSpec = affectedTaskId
-        ? {
-            kind: 'extend_task',
-            targetTaskId: affectedTaskId,
-            durationDeltaDays: days,
-          }
-        : {
-            kind: 'add_task',
-            newTaskTitle: title.trim(),
-            newTaskDurationDays: Math.max(1, days),
-            newTaskAssigneeId: proposedAssigneeId || state.currentUser.id,
-          };
-
-      const res = await apiFetch('/api/decisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: activeProjectId,
-          title: title.trim(),
-          reason: reason.trim(),
-          kind,
-          impactType,
-          affectedTaskId: affectedTaskId || undefined,
-          proposedAssigneeId: proposedAssigneeId || state.currentUser.id,
-          proposedEffectLabel: affectedTaskId
-            ? `${days >= 0 ? '+' : ''}${days} روز روی فعالیت انتخابی`
-            : `کار جدید (${Math.max(1, days)} روز کاری)`,
-          scheduleSpec,
-        }),
+      const res = await apiFetch('/api/design-changes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create', projectId: activeProjectId, source: 'request',
+          title, kind, description: reason, impactType, ...(impactType === 'schedule' && {
+            days: durationDeltaDays, targetTaskId: affectedTaskId, assigneeId: proposedAssigneeId }) }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { id: string; error?: string };
       if (!res.ok) throw new Error(json.error || 'خطا در ثبت مورد');
       setTitle('');
       setReason('');
       setShowForm(false);
       await refresh();
-      showToast('تصمیم / درخواست تغییر ثبت و پیش‌نمایش گانت محاسبه شد.');
+      router.push(`/projects/${activeProjectId}/decisions/${json.id}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'خطا', 'error');
     } finally {
@@ -173,7 +152,7 @@ export function DecisionsView({ scopedProjectId }: { scopedProjectId?: string })
                 <label className="block text-xs font-semibold text-slate-700 mb-1">پروژه</label>
                 <select
                   value={activeProjectId}
-                  onChange={(e) => setProjectId(e.target.value)}
+                  onChange={(e) => {setProjectId(e.target.value); setAffectedTaskId(''); setProposedAssigneeId('');}}
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                 >
                   {state.projects.map((p) => (
@@ -235,7 +214,7 @@ export function DecisionsView({ scopedProjectId }: { scopedProjectId?: string })
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {impactType === 'schedule' && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">فعالیت متأثر در گانت</label>
               <select
@@ -270,14 +249,14 @@ export function DecisionsView({ scopedProjectId }: { scopedProjectId?: string })
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >
                 <option value="">انتخاب مسئول</option>
-                {state.users.map((u) => (
+                {state.users.filter(u => canExecuteTask(state, u.id, activeProjectId)).map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.fullName}
                   </option>
                 ))}
               </select>
             </div>
-          </div>
+          </div>}
 
           <div className="flex justify-end gap-2">
             <button

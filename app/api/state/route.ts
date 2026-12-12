@@ -2,7 +2,7 @@ import { isPortalRole } from '@/lib/projectOrganization';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, sanitizeUser, sanitizeUserForPeer } from '@/lib/auth';
 import {
-  getAccessibleProjects,
+  getAccessibleProjects, visibleNotifications, canReadVersion,
   getEligibleReportRecipients,
   getUserProjectRole,
   hasProjectPermission,
@@ -138,10 +138,18 @@ export async function GET(req: NextRequest) {
       if (!projectIds.has(item.projectId)) return [];
       const reviewer = item.reviews.some((review) => review.reviewerId === user.id || review.delegatedToId === user.id);
       const manager = hasProjectPermission(db, user.id, item.projectId, 'approve_changes');
-      const mine = item.authorId === user.id || item.assigneeId === user.id || reviewer;
+      const assigned = item.assigneeId === user.id || Boolean(item.decisionId && db.tasks.some(t =>
+        t.projectId === item.projectId && t.sourceDecisionId === item.decisionId && t.assigneeId === user.id));
+      const mine = item.authorId === user.id || assigned || reviewer;
       if ((!mine && !manager) || (item.status === 'rejected' && !mine)) return [];
-      return [{ id: item.id, projectId: item.projectId, title: item.title, status: item.status,
-        reviewer, assignee: item.assigneeId === user.id, manager, author: item.authorId === user.id }];
+      const awaitingOpinion = item.reviews.some(r => !r.opinion && (
+        (r.reviewerId === user.id && (!r.delegatedToId || r.memberNote)) ||
+        (r.delegatedToId === user.id && !r.memberNote)));
+      const actionable = !['approved','rejected','client_review'].includes(item.status) &&
+        (awaitingOpinion || (manager && (item.status !== 'in_review' ||
+          !item.reviews.length || item.reviews.some(r => r.opinion && r.opinion !== 'agree'))));
+      return [{ actionable, reportId: item.reportId, decisionId: item.decisionId, location: item.location, id: item.id, projectId: item.projectId, title: item.title, status: item.status,
+        reviewer, assignee: assigned, manager, author: item.authorId === user.id }];
     }),
     portalProjects: db.memberships.flatMap((membership) => {
       if (membership.userId !== user.id || !isPortalRole(membership.projectRole)) return [];
@@ -181,13 +189,18 @@ export async function GET(req: NextRequest) {
       chatMessages.sort(compareChatMessages);
       return { chatChannels, chatMessages, chatHasMoreByChannel };
     })(),
-    reports: db.reports.filter((r) => projectIds.has(r.projectId)),
+    reports: db.reports.filter(r => projectIds.has(r.projectId)).map(r => ({...r,
+      attachments:(r.attachments ?? []).filter(a => db.files.some(f => f.id === a.fileId && f.projectId === r.projectId &&
+        canReadVersion(db,user.id,f.projectId,f.id,f.currentVersion)))})),
     decisions: db.decisions.filter((d) => projectIds.has(d.projectId)),
     folders: db.folders.filter((f) => projectIds.has(f.projectId)),
-    files: db.files.filter((f) => projectIds.has(f.projectId)),
-    notifications: db.notifications.filter(
-      (n) => n.userId === user.id && projectIds.has(n.projectId)
-    ),
+    files: db.files.filter(f => projectIds.has(f.projectId)).flatMap(f => {
+      const versions = f.versions.filter(v => canReadVersion(db,user.id,f.projectId,f.id,v.version));
+      if (!versions.length) return [];
+      const latest = versions.reduce((a,b) => a.version > b.version ? a : b);
+      return [{...f, versions, currentVersion:latest.version, name: latest.version === f.currentVersion ? f.name : latest.fileName}];
+    }),
+    notifications: visibleNotifications(db, user.id),
     auditEvents: db.auditEvents.filter((a) => auditProjectIds.has(a.projectId)),
     // Sensitive financial & procurement records gated by explicit procurement/finance permissions
     purchases: db.purchases.filter((p) => procurementProjectIds.has(p.projectId)),

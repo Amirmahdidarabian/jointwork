@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
         actorId: access.user.id,
         recipientId: body.submitToRecipientId,
       });
-      if (!sub.ok) return sub;
+      if (!sub.ok) { db.reports.shift(); return sub; }
     }
 
     db.activityEvents.unshift({

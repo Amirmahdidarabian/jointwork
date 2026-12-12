@@ -98,6 +98,29 @@ export function createDefaultRolePermissions(projectId: string): ProjectRolePerm
   };
 }
 
+export function canExecuteTask(
+  db: Pick<DatabaseState, 'memberships' | 'rolePermissions' | 'users'>, userId: string, projectId: string
+) {
+  const role = db.memberships.find(m => m.projectId === projectId && m.userId === userId)?.projectRole;
+  if (!role || isPortalRole(role) || !db.users.some(u => u.id === userId)) return false;
+  const permissions = (db.rolePermissions.find(p => p.projectId === projectId) ??
+    createDefaultRolePermissions(projectId)).roles[role];
+  return Boolean(permissions?.view_project && permissions.update_progress);
+}
+
+// Revalidate portal referrals on every read, including after a change of role.
+export function visibleNotifications(db: DatabaseState, userId: string) {
+  const projects = new Set(getAccessibleProjects(db, userId).map(p => p.id));
+  const referrals = new Set((db.designCases ?? []).filter(item => {
+    const role = getUserProjectRole(db, userId, item.projectId);
+    return isPortalRole(role) && (item.authorId === userId ||
+      (role === 'client' && item.clientId === userId) ||
+      (role === 'partner' && item.reviews.some(r => r.reviewerId === userId || r.delegatedToId === userId)));
+  }).map(item => `/projects/${item.projectId}/client#${item.id}`));
+  return db.notifications.filter(n => n.userId === userId &&
+    (!n.projectId || projects.has(n.projectId) || (n.category === 'decision' && referrals.has(n.linkHref))));
+}
+
 export function getUserMembership(
   db: DatabaseState,
   userId: string,
@@ -176,4 +199,13 @@ export function getEligibleReportRecipients(
     }
   }
   return results;
+}
+
+export function canReadVersion(db: DatabaseState, userId: string, projectId: string, fileId: string, version: number) {
+  if (!hasProjectPermission(db,userId,projectId,'view_project')) return false;
+  const entry = db.files.find(f => f.id === fileId && f.projectId === projectId)?.versions.find(v => v.version === version);
+  if (!entry) return false;
+  return !entry.taskIds || hasProjectPermission(db,userId,projectId,'manage_files') ||
+    hasProjectPermission(db,userId,projectId,'approve_changes') ||
+    db.tasks.some(t => t.projectId === projectId && t.assigneeId === userId && entry.taskIds!.includes(t.id));
 }

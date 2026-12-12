@@ -12,6 +12,7 @@ export async function POST(req: NextRequest) {
     isUnknownCause?: boolean;
     confirm?: boolean;
     linkedActivityIds?: string[];
+    linkedReportIds?: string[];
   };
 
   if (!body.projectId || !body.taskId) {
@@ -74,6 +75,9 @@ export async function POST(req: NextRequest) {
       db.delayInvestigations.unshift(inv);
     }
 
+    if (Array.isArray(body.linkedReportIds)) {
+      inv.linkedReportIds = db.reports.filter(r => r.projectId === task.projectId && body.linkedReportIds!.includes(r.id)).map(r => r.id);
+    }
     if (body.confirm) {
       db.auditEvents.unshift({
         id: `aud_${Date.now()}_dly`,

@@ -1,4 +1,6 @@
 'use client';
+import { canExecuteTask } from '@/lib/rbac';
+
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -9,7 +11,7 @@ import { ReviewControls } from '@/components/design/ReviewControls';
 import { CaseStatus, fieldsFrom, inputClass, panelClass, primaryClass, secondaryClass, useProjectEndpoint } from '@/components/design/controls';
 import { ErrorBanner, PageHeader, ProjectSubNav } from '@/components/ui/JointworkPrimitives';
 import { DESIGN_ITEM_KINDS, type DesignCase, type DesignDocumentPage } from '@/lib/designChangeTypes';
-import { isPortalRole } from '@/lib/projectOrganization';
+
 
 type CaseData = {
   project: { id: string; title: string; scheduleVersion: number };
@@ -28,7 +30,7 @@ export default function ChangeCasePage() {
   const { state, can, getUser, refresh } = useJointwork();
   const { data, busy, error, send } = useProjectEndpoint<CaseData>('/api/design-changes', projectId,
     `&${new URLSearchParams({ caseId, q: query }).toString()}`);
-  const item = data?.cases[0];
+  const item = data?.cases.find(c => c.id === caseId && c.projectId === projectId);
   if (!state) return null;
   if (!item) return <div className="space-y-3"><ProjectSubNav projectId={projectId} />{error ? <ErrorBanner message={error} /> : <p role="status">در حال بارگذاری پرونده</p>}</div>;
 
@@ -40,11 +42,14 @@ export default function ChangeCasePage() {
   const memberOptions = (teamId: string, excluded?: string) => members.filter((entry) =>
     entry.teamId === teamId && entry.projectRole !== 'client' && entry.userId !== excluded)
     .map(({ userId }) => ({ id: userId, label: getUser(userId)?.fullName || userId }));
-  const sendCase = (payload: Record<string, unknown>) => send({ ...payload, caseId });
+  const sendCase = async (payload: Record<string, unknown>) => {
+    const result = await send({ ...payload, caseId });
+    if (result) await refresh();
+    return result;
+  };
   const submitCase = (action: string) => async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const result = await sendCase({ action, ...fieldsFrom(event.currentTarget) });
-    if (result && action === 'approve') await refresh();
+    await sendCase({ action, ...fieldsFrom(event.currentTarget) });
   };
   const versions = state.bimVersions.filter((entry) => entry.projectId === projectId);
   const version = versions.find((entry) => entry.id === bimVersionId);
@@ -63,7 +68,14 @@ export default function ChangeCasePage() {
       <a className={secondaryClass} href="#schedule">اثر بر برنامه</a><a className={secondaryClass} href="#history">سابقه</a>
     </nav>
     <section className={panelClass}>
+      <p className="text-xs text-slate-600">شناسهٔ پرونده <bdi>{item.id.slice(0,12)}</bdi> · {item.impactType === 'cost' ? 'اثر مالی' : item.impactType === 'coordination' ? 'هماهنگی' : 'تغییر'} · {item.scheduleSpec ? 'با اثر زمانی' : 'بدون اثر زمانی'}</p>
+      {item.reportId && <Link className="text-sm text-teal-800 underline" href={`/reports/${item.reportId}`}>گزارش مبدأ · نسخهٔ {item.reportVersion}</Link>}
+      {item.messageId && <p className="text-xs">پیام مبدأ · <bdi>{item.messageId}</bdi></p>}
+      {item.location && <p className="text-sm">محل اجرا · {item.location}</p>}
+      {state.tasks.filter(t => t.projectId === projectId && item.decisionId && t.sourceDecisionId === item.decisionId).map(t =>
+        <Link className="block rounded-lg bg-teal-50 p-3 text-sm" key={t.id} href={`/projects/${projectId}/tasks/${t.id}`}>{t.title} · {getUser(t.assigneeId)?.fullName || 'در انتظار تخصیص'} · {t.status === 'completed' ? 'تحویل تأیید شد' : t.status === 'pending_review' ? 'منتظر تأیید تحویل' : 'پیگیری اجرا'}</Link>)}
       <p className="text-sm">{item.description}</p>
+      {canApprove && <Link className="inline-block text-xs text-teal-800 underline" href={`/research/evaluation?projectId=${projectId}&caseId=${item.id}`}>ساخت پیش‌نویس ناشناس برای پژوهش</Link>}
       <p className="text-sm text-slate-600">{DESIGN_ITEM_KINDS[item.kind]} · تاریخ مرجع {new Date(item.referenceAt).toLocaleDateString('fa-IR')}</p>
       {item.condition && <p className="rounded-lg bg-amber-50 p-2 text-sm">شرط · {item.condition}{item.conditionResolution ? ` · نتیجهٔ بررسی: ${item.conditionResolution}` : ''}</p>}
       {mayRevise && <details>
@@ -117,7 +129,15 @@ export default function ChangeCasePage() {
           <a href={`/api/files/${page.fileId}?version=${page.version}&inline=1#page=${page.page}`} target="_blank" rel="noreferrer" className="font-semibold text-teal-900 underline">{page.citation}</a>
           <details className="space-y-2">
             <summary className="cursor-pointer">متن صفحه{editable && ' و انتخاب شاهد'}</summary>
-            <p className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2">{page.text}</p>
+            <p className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2" onPointerUp={event => {
+              const p = event.currentTarget;
+              requestAnimationFrame(() => {
+                const selection = window.getSelection();
+                const field = p.parentElement?.querySelector('textarea');
+                if (field && selection && p.contains(selection.anchorNode) && p.contains(selection.focusNode) && selection.toString().trim())
+                  field.value = selection.toString().trim();
+              });
+            }}>{page.text}</p>
             {editable && <form className="space-y-2" onSubmit={(event) => {
               event.preventDefault();
               void sendCase({ action: 'attach_document', pageId: page.id, ...fieldsFrom(event.currentTarget) });
@@ -127,7 +147,7 @@ export default function ChangeCasePage() {
             </form>}
           </details>
         </article>)}
-        {item.bimLink && <p className="text-sm">پیوند BIM · نسخهٔ {item.bimLink.versionId} · عنصر <bdi>{item.bimLink.elementId}</bdi></p>}
+        {item.bimLink && <p className="text-sm"><Link className="text-teal-800 underline" href={`/projects/${projectId}/bim?${new URLSearchParams(item.bimLink)}`}>باز کردن مدل · نسخهٔ {item.bimLink.versionId} · عنصر <bdi>{item.bimLink.elementId}</bdi></Link></p>}
         {editable && versions.length > 0 && <form className="space-y-2" onSubmit={submitCase('link_bim')}>
           <label className="block text-sm">نسخهٔ مدل<select name="versionId" required className={inputClass} value={bimVersionId} onChange={(e) => setBimVersionId(e.target.value)}>
             <option value="">انتخاب نسخه</option>{versions.map((entry) => <option key={entry.id} value={entry.id}>{entry.modelName} · نسخهٔ {entry.versionNumber}</option>)}
@@ -169,7 +189,7 @@ export default function ChangeCasePage() {
     <div id="schedule" className="scroll-mt-24">
       <CaseSchedule key={item.updatedAt} item={item} tasks={state.tasks.filter((task) => task.projectId === projectId)}
         scheduleVersion={data?.project.scheduleVersion ?? 0} advice={data?.recommendations?.tasks ?? []}
-        assignees={members.filter((member) => !isPortalRole(member.projectRole)).map((member) =>
+        assignees={members.filter((member) => canExecuteTask(state, member.userId, projectId)).map((member) =>
           ({ id: member.userId, name: getUser(member.userId)?.fullName ?? 'عضو پروژه' }))}
         editable={editable} busy={busy} send={sendCase} />
     </div>
@@ -196,8 +216,8 @@ export default function ChangeCasePage() {
       <button className={primaryClass} disabled={busy || item.status !== 'ready' ||
         Boolean(item.scheduleSpec && item.preview?.baseScheduleVersion !== data?.project.scheduleVersion) ||
         Boolean(item.taskLinks.length && item.linkedScheduleVersion !== data?.project.scheduleVersion)}
-        onClick={async () => { if (await sendCase({ action: 'approve' })) await refresh(); }}>
-        تصویب و ابلاغ
+        onClick={() => void sendCase({ action: 'approve' })}>
+        {item.scheduleSpec ? 'تصویب و اعمال برنامه' : 'تصویب بدون تغییر گانت'}
       </button>
     </section>}
     <section id="history" className={`${panelClass} scroll-mt-24`}>

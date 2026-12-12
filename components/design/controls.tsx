@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { DESIGN_ITEM_KINDS, DESIGN_CASE_STATUSES, type DesignCaseStatus } from '@/lib/designChangeTypes';
 
@@ -21,30 +21,35 @@ export function CaseStatus({ status }: { status: DesignCaseStatus }) {
 
 export function useProjectEndpoint<T>(endpoint: string, projectId: string, query = '') {
   const { apiFetch } = useJointwork();
-  const [data, setData] = useState<T>();
+  const [loaded, setLoaded] = useState<{scope:string; data:T}>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const scope = endpoint + '/' + projectId + '/' + (new URLSearchParams(query).get('caseId') || '');
+  const data = loaded?.scope === scope ? loaded.data : undefined;
+  const sequence = useRef(0);
   const url = `${endpoint}?${new URLSearchParams({ projectId }).toString()}${query}`;
   const reload = useCallback(async (signal?: AbortSignal) => {
     if (!projectId) return;
+    const id = ++sequence.current;
     try {
       const response = await apiFetch(url, { cache: 'no-store', signal });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'خطا در بارگذاری اطلاعات');
-      if (!signal?.aborted) {
-        setData(result);
+      if (!signal?.aborted && sequence.current === id) {
+        setLoaded({scope, data:result});
         setError('');
       }
     } catch (cause) {
-      if (!signal?.aborted) setError(cause instanceof Error ? cause.message : 'خطا در بارگذاری اطلاعات');
+      if (!signal?.aborted && sequence.current === id) setError(cause instanceof Error ? cause.message : 'خطا در بارگذاری اطلاعات');
     }
-  }, [apiFetch, projectId, url]);
+  }, [apiFetch, projectId, url, scope]);
   useEffect(() => {
     const controller = new AbortController();
-    setData(undefined);
-    void reload(controller.signal);
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void reload(controller.signal);
+    });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload, scope]);
   const send = async (payload: Record<string, unknown>, reloadAfter = true) => {
     setBusy(true);
     setError('');

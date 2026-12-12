@@ -10,7 +10,7 @@ import {
   DesignWorkflowError,
   documentCitation,
   parseResearchLabel,
-  projectDesignTasks,
+
   requireText,
   searchDesignDocuments,
   validDocumentPages,
@@ -76,7 +76,8 @@ export function GET(req: NextRequest) {
       .filter((item) => item.projectId === projectId &&
         ((manager && item.authorId === auth.user.id) || item.reviewerIds.includes(auth.user.id)))
       .map((item) => publicScenario(item, auth.user.id, manager));
-    return NextResponse.json({ scenarios: cases, canCreate: manager });
+    return NextResponse.json({scenarios:cases, canCreate:manager, history: manager ?
+      (auth.db.scheduleHistory ?? []).filter(s => s.projectId === projectId) : []});
   } catch (error) {
     return fail(error);
   }
@@ -119,12 +120,12 @@ export async function POST(req: NextRequest) {
         if (!currentAccess.manager || current.authorId !== auth.user.id || !current.reference) {
           throw new DesignWorkflowError('دسترسی اجرای پژوهش تغییر کرده است.', 403);
         }
-        current.runs = runs;
+        current.runs.push(...runs);
       });
       return NextResponse.json({ ok: true });
     }
     const result = await mutateDatabase((db) => {
-      const { project, manager } = readAccess(db, projectId, auth.user.id);
+      const { manager } = readAccess(db, projectId, auth.user.id);
       if (body.action === 'create') {
         if (!manager || body.deidentified !== true) {
           throw new DesignWorkflowError('پژوهشگر باید دادهٔ مجاز و ناشناس‌شده را تأیید کند.', 403);
@@ -148,16 +149,23 @@ export async function POST(req: NextRequest) {
         });
         if (!docs.length) throw new DesignWorkflowError('حداقل یک شاهد معتبر و ناشناس‌شده برای مقایسه ثبت کنید.');
         const uniqueDocs = [...new Map(docs.map((item) => [item.id, item] as const)).values()];
-        const projectTasks = projectDesignTasks(db, projectId);
+        const snapshot = db.scheduleHistory?.filter(s => s.projectId === projectId && s.capturedAt <= referenceAt).at(-1);
+        if (body.scheduleVersion != null && Number(body.scheduleVersion) !== (snapshot?.version ?? 0)) {
+          throw new DesignWorkflowError('نسخهٔ مرجع تغییر کرده است. تاریخ و فعالیت‌ها را دوباره بررسی کنید.',409);
+        }
+        const projectTasks = snapshot?.tasks ?? [];
         const taskIds: string[] = Array.isArray(body.taskIds) ? body.taskIds : [];
         if (taskIds.length > 150 || taskIds.some((id) => !projectTasks.some((task) => task.id === id))) {
           throw new DesignWorkflowError('فعالیت‌های سناریو باید از برنامهٔ این پروژه باشند و حداکثر ۱۵۰ مورد باشند.');
         }
-        const tasks = projectTasks.filter((task) => taskIds.includes(task.id)).map(({ id, title }) => ({ id, title }));
+        const tasks = projectTasks.filter(task => taskIds.includes(task.id)).map(({id,title}) => ({
+          id, title: db.users.reduce((value,u,i) => u.fullName ? value.replaceAll(u.fullName,'فرد '+(i+1)) : value,title)
+            .replace(/[\w.+-]+@[\w.-]+/g,'[ایمیل]').replace(/[۰-۹0-9]{8,}/g,'[شماره]'),
+        }));
         const item: ResearchScenario = {
           id: `study_${randomUUID()}`, projectId, authorId: auth.user.id, input,
           title: requireText(body.title, 150, 'نام سناریو را وارد کنید.'),
-          referenceAt, scheduleVersion: project.scheduleVersion,
+          referenceAt, scheduleVersion: snapshot?.version ?? 0,
           candidates: { teams: db.teams.filter((team) => team.projectId === projectId).map((team) => ({ id: team.id, label: team.name })), tasks },
           documents: uniqueDocs.sort((a, b) =>
             (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99)),

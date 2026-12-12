@@ -14,5 +14,5 @@ export default function ProjectTaskDetailPage() {
   if (!state) return null;
   const task = state.tasks.find((t) => t.id === taskId && t.projectId === projectId);
   if (!task) return <PermissionDenied message="کار مورد نظر یافت نشد یا دسترسی ندارید." />;
-  return <TaskDetailView projectId={projectId} existingTask={task} />;
+  return <TaskDetailView key={taskId} projectId={projectId} existingTask={task} />;
 }

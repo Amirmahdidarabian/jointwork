@@ -56,7 +56,7 @@ export function CaseSchedule({ item, tasks, scheduleVersion, advice, assignees, 
             <option value="none">ثبت پیوندها بدون تغییر برنامه</option><option value="extend_task">تغییر مدت فعالیت</option>
             <option value="shift_task">جابه‌جایی شروع فعالیت</option><option value="add_task">افزودن فعالیت</option>
           </select></label>
-          <label className="text-sm">مسئول اجرا<select name="assigneeId" defaultValue={item.assigneeId || ''} className={inputClass}>
+          <label className="text-sm">مسئول اجرا<select name="assigneeId" required={operation === 'add_task'} defaultValue={item.assigneeId || ''} className={inputClass}>
             <option value="">تعیین نشده</option>{assignees.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
           </select></label>
           {operation === 'add_task' && <label className="text-sm">عنوان فعالیت جدید<input name="taskTitle" defaultValue={item.scheduleSpec?.newTaskTitle} required className={inputClass} /></label>}

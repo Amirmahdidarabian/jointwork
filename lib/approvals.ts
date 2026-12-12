@@ -1,3 +1,4 @@
+import { canExecuteTask } from './rbac';
 import type {
   DatabaseState,
   DecisionItem,
@@ -249,6 +250,10 @@ export function reviewDecisionAction(
     return { ok: true, decision, idempotentReplay: true };
   }
 
+  if (decision.status === 'approved') {
+    return {ok:false,status:409,error:'تصمیم تأیید شده است. برای اصلاح، پروندهٔ تازه ثبت کنید.'};
+  }
+
   if (
     (params.action === 'rejected' || params.action === 'needs_revision') &&
     (!params.reason || params.reason.trim().length < 3)
@@ -267,6 +272,12 @@ export function reviewDecisionAction(
   const reviewer = db.users.find((u) => u.id === params.reviewerId);
 
   if (params.action === 'approved') {
+    const executor = params.assigneeId ?? decision.proposedAssigneeId ??
+      db.tasks.find(t => t.projectId === project.id && t.id === decision.scheduleSpec?.targetTaskId)?.assigneeId;
+    if ((executor && !canExecuteTask(db, executor, project.id)) ||
+        (decision.scheduleSpec?.kind === 'add_task' && !executor)) {
+      return {ok: false, status: 400, error: 'مسئول مجاز اجرای فعالیت را مشخص کنید.'};
+    }
     if (
       params.expectedScheduleVersion !== undefined &&
       params.expectedScheduleVersion !== project.scheduleVersion
@@ -380,15 +391,16 @@ export function reviewDecisionAction(
     }
 
     const notifyTargets = new Set<string>([decision.createdBy]);
-    if (decision.proposedAssigneeId) notifyTargets.add(decision.proposedAssigneeId);
+    if (executor) notifyTargets.add(executor);
     for (const uid of notifyTargets) {
+      if (!hasProjectPermission(db, uid, project.id, 'view_project')) continue;
       db.notifications.unshift({
         id: `ntf_${Date.now()}_${uid}`,
         projectId: project.id,
         userId: uid,
-        title: `تأیید و اعمال ${decision.code} در برنامه زمان‌بندی`,
-        body: `${reviewer?.fullName || 'مدیر پروژه'} «${decision.title}» را تأیید کرد و برنامه گانت پروژه ${project.title} به‌روزرسانی شد.`,
-        linkHref: appliedTaskId
+        title: !decision.scheduleSpec ? `تأیید ${decision.code}` : `تأیید و اعمال ${decision.code} در برنامه زمان‌بندی`,
+        body: !decision.scheduleSpec ? `«${decision.title}» بدون تغییر در برنامه تأیید شد.` : `${reviewer?.fullName || 'مدیر پروژه'} «${decision.title}» را تأیید کرد و برنامه گانت پروژه ${project.title} به‌روزرسانی شد.`,
+        linkHref: !decision.scheduleSpec ? `/approvals?projectId=${project.id}&decisionId=${decision.id}` : appliedTaskId
           ? `/projects/${project.id}/tasks/${appliedTaskId}`
           : `/projects/${project.id}/gantt`,
         category: 'approval',
@@ -403,7 +415,7 @@ export function reviewDecisionAction(
       actorId: params.reviewerId,
       actorLabel: reviewer?.fullName || 'مدیر پروژه',
       eventType: 'schedule_change',
-      title: 'تأیید درخواست تغییر و اعمال در گانت',
+      title: decision.scheduleSpec ? 'تأیید درخواست تغییر و اعمال در گانت' : 'تصویب بدون تغییر گانت',
       referenceLabel: `${decision.code} — ${decision.title}`,
       beforeValue: beforeSummary,
       afterValue: afterSummary,

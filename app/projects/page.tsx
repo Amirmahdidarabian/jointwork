@@ -240,13 +240,13 @@ export default function ProjectsListPage() {
                       <GanttChartSquare className="w-3.5 h-3.5" />
                       <span>گانت</span>
                     </Link>
-                    <Link
+                    {(can(p.id,'manage_procurement') || can(p.id,'verify_invoices')) && <Link
                       href={`/projects/${p.id}/procurement`}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E6F6F3] text-[#0D7A72] font-semibold hover:bg-[#d2f0ea]"
                     >
                       <ShoppingCart className="w-3.5 h-3.5" />
                       <span>خرید{openDisc > 0 ? ` (${toPersianDigits(openDisc)})` : ''}</span>
-                    </Link>
+                    </Link>}
                     <Link
                       href={`/projects/${p.id}/bim`}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 text-sky-700 font-semibold hover:bg-sky-100"

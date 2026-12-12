@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import './globals.css';
 import { JointworkProvider } from '@/components/JointworkProvider';
@@ -19,7 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="fa" dir="rtl">
       <body className="font-sans antialiased bg-[#F2F6F8] text-[#0F2537] overflow-x-hidden">
         <JointworkProvider>
-          <AppShell>{children}</AppShell>
+          <Suspense fallback={<p role="status" className="p-6">در حال بارگذاری…</p>}><AppShell>{children}</AppShell></Suspense>
         </JointworkProvider>
       </body>
     </html>
