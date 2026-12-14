@@ -19,6 +19,7 @@ export function reviewQueue(state: Pick<JointworkState,'myRoles'|'rolePermission
 export function projectDestination(pathname: string, next: string) {
   if (pathname === '/approvals') return next ? `/approvals?projectId=${next}` : '/approvals';
   if (pathname === '/') return next ? `/?projectId=${next}` : '/';
+  if (['/decisions', '/reports', '/audit'].includes(pathname)) return '/projects/' + next + pathname;
   const section = pathname.split('/')[1] === 'projects' ? pathname.split('/')[3] : '';
   const list = pathname.startsWith('/reports/') ? 'reports' : section;
   return '/projects/' + next + (list && ['decisions','tasks','meetings','files','team','gantt','organization','reports','procurement','audit','bim'].includes(list) ? '/' + list : '');

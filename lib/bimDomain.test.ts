@@ -362,6 +362,16 @@ describe('Honest IFC Validation & Native Format Rejection', () => {
 });
 
 describe('Mitered Wall Corners & Composite Layer Continuity (L-Junction & T-Junction)', () => {
+  it('keeps wall identities distinct when a rectangle is drawn in a single clock tick', (t) => {
+    t.mock.method(Date, 'now', () => 1712345678901);
+    t.mock.method(Math, 'random', () => 0.5);
+    const walls = createRectangularWallsFromCorners([0, 0], [6, 4], {
+      namePrefix: 'دیوار', storey: 'همکف', storeyBaseY: 0,
+      height: 3, thickness: 0.3, referenceLine: 'outer',
+    });
+    assert.equal(new Set(walls.map(wall => wall.globalId)).size, 4);
+  });
+
   it('produces exact 45-degree mitered outer, inner, and composite band vertices for a 4-wall rectangle with zero notches or overlaps', () => {
     const walls = createRectangularWallsFromCorners([0, 0], [6, 4], {
       namePrefix: 'دیوار پیرامونی',

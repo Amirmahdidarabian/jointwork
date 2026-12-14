@@ -1,0 +1,122 @@
+[
+ {
+  "id": 1,
+  "title": "مقررات ملی ساختمان",
+  "folder": "01-National-Building-Regulations",
+  "guides": 25,
+  "documents": 39,
+  "passages": 8816
+ },
+ {
+  "id": 2,
+  "title": "معماری و شهرداری",
+  "folder": "02-Architecture-Municipality",
+  "guides": 12,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 3,
+  "title": "مشخصات فنی و روش اجرا",
+  "folder": "03-Construction-Standards",
+  "guides": 11,
+  "documents": 12,
+  "passages": 11343
+ },
+ {
+  "id": 4,
+  "title": "کنترل پروژه",
+  "folder": "04-Project-Management",
+  "guides": 16,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 5,
+  "title": "ساختار شکست کار",
+  "folder": "05-WBS-Templates",
+  "guides": 270,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 6,
+  "title": "قراردادها و تعهدات",
+  "folder": "06-Contracts-Legal",
+  "guides": 16,
+  "documents": 1,
+  "passages": 177
+ },
+ {
+  "id": 7,
+  "title": "متره و فهرست‌بها",
+  "folder": "07-Cost-Estimation",
+  "guides": 10,
+  "documents": 24,
+  "passages": 10047
+ },
+ {
+  "id": 8,
+  "title": "تأخیرات و ادعاها",
+  "folder": "08-Delay-Claims",
+  "guides": 9,
+  "documents": 1,
+  "passages": 297
+ },
+ {
+  "id": 9,
+  "title": "مدل‌سازی BIM",
+  "folder": "09-BIM-Standards",
+  "guides": 14,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 10,
+  "title": "خرید و انبار",
+  "folder": "10-Procurement-Materials",
+  "guides": 11,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 11,
+  "title": "کنترل کیفیت و ایمنی",
+  "folder": "11-QA-QC-HSE",
+  "guides": 17,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 12,
+  "title": "تیم و مسئولیت‌ها",
+  "folder": "12-Team-Management",
+  "guides": 19,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 13,
+  "title": "جلسات و مکاتبات",
+  "folder": "13-Meetings-Correspondence",
+  "guides": 19,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 14,
+  "title": "مدارک هر پروژه",
+  "folder": "14-Project-Documents",
+  "guides": 18,
+  "documents": 0,
+  "passages": 0
+ },
+ {
+  "id": 15,
+  "title": "راهنمای Jointwork",
+  "folder": "15-Jointwork-User-Guide",
+  "guides": 19,
+  "documents": 0,
+  "passages": 0
+ }
+]

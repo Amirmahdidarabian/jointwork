@@ -39,3 +39,5 @@ next-env.d.ts
 # runtime data & playwright captures
 .jointwork-data/
 .playwright-cli/
+
+/.next-ask-local/

@@ -19,7 +19,6 @@ import {
   PageHeader,
   PermissionDenied,
   ProjectStatusLabel,
-  ProjectSubNav,
   TaskStatusLabel,
 } from '@/components/ui/JointworkPrimitives';
 import { ErpProcessStepper, type ErpProcessStep } from '@/components/ui/ErpProcessStepper';
@@ -76,7 +75,7 @@ export default function ProjectDashboardPage() {
         }
       />
 
-      <ProjectSubNav projectId={projectId} />
+
 
       {/* 5-Stage Guided Project Lifecycle Stepper */}
       {(() => {
@@ -121,7 +120,7 @@ export default function ProjectDashboardPage() {
           },
           {
             id: 'approvals',
-            label: 'تدارکات و تأییدیه‌ها',
+            label: 'بررسی و تأیید',
             subtitle:
               pendingDecs.count > 0
                 ? `${toPersianDigits(pendingDecs.count)} مورد در انتظار`
@@ -140,30 +139,36 @@ export default function ProjectDashboardPage() {
 
         const nextStep =
           pendingDecs.count ? {label:'بررسی موارد منتظر اقدام',description:'تصمیم‌ها، گزارش‌ها و تحویل‌های این پروژه',href:`/approvals?projectId=${projectId}`} :
-          !can(projectId,'assign_tasks') ? {label:'مشاهدهٔ کارهای من',description:'پیشرفت و تحویل کارهای محول‌شده',href:`/?projectId=${projectId}`} :
+          !can(projectId,'assign_tasks') ? {label:'مشاهدهٔ کارهای من',description:'کارهای واگذارشده را بررسی و پیشرفت را ثبت کنید.',href:`/?projectId=${projectId}`} :
           projectMembersCount <= 1 && can(projectId,'manage_members')
             ? {
-                label: 'افزودن اعضای پروژه از بانک افراد',
-                description: 'ابتدا اعضای کلیدی معماری، سازه و تدارکات این پروژه را از بانک افراد انتخاب کنید.',
+                label: 'افزودن اعضای تیم',
+                description: 'ابتدا اعضای کلیدی معماری، سازه و تدارکات این پروژه را به پروژه اضافه کنید.',
                 href: `/projects/${projectId}/team`,
               }
             : tasks.length === 0
               ? {
-                  label: 'مدیریت فازها و ثبت اولین فعالیت',
+                  label: 'تعریف اولین کار',
                   description: 'فازهای پروژه را سفارشی‌سازی کنید و اولین کارها و زیرکارها را تعریف نمایید.',
                   href: `/projects/${projectId}/tasks`,
                 }
               : conflicts.length > 0
                 ? {
                     label: 'باز کردن نمودار گانت',
-                    description: 'تداخل تاریخ قفل‌شده شناسایی شده است — ابتدا مسیر بحرانی و تأخیر را بررسی کنید.',
+                    description: 'تاریخ‌های قفل‌شده با برنامه تداخل دارند. مسیر بحرانی را بررسی کنید.',
                     href: `/projects/${projectId}/gantt`,
                   }
-                : openDiscrepancies.length > 0
+                : openDiscrepancies.length > 0 && (can(projectId,'manage_procurement') || can(projectId,'verify_invoices'))
                   ? {
                       label: 'رسیدگی به مغایرت خرید',
                       description: `${toPersianDigits(openDiscrepancies.length)} مغایرت تدارکات منتظر بررسی و تایید است.`,
                       href: `/projects/${projectId}/procurement`,
+                    }
+                  : tasks.every(t => t.status === 'completed')
+                  ? {
+                      label: 'مشاهدهٔ گزارش‌ها',
+                      description: 'همهٔ کارهای ثبت‌شده انجام شده‌اند. گزارش‌های پروژه را مرور کنید.',
+                      href: '/projects/' + projectId + '/reports',
                     }
                   : {
                       label: 'به‌روزرسانی پیشرفت کارها',
@@ -171,17 +176,23 @@ export default function ProjectDashboardPage() {
                       href: `/projects/${projectId}/tasks`,
                     };
 
-        return (
-          <ErpProcessStepper
-            title="چرخه ۵ مرحله‌ای راه‌اندازی و اجرای پروژه"
-            steps={lifecycleSteps}
-            nextAction={nextStep}
-          />
-        );
+        return <section className="rounded-xl border border-slate-200 bg-white px-4 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div className="min-w-0">
+              <h2 className="font-bold text-base">گام بعدی</h2>
+              <p className="mt-1 text-sm text-slate-600">{nextStep.description}</p>
+            </div>
+            <Link href={nextStep.href} className="rounded-lg bg-[#0E7C7B] px-4 py-2 text-sm font-bold text-white hover:bg-[#0A6261]">{nextStep.label}</Link>
+          </div>
+          <details className="border-t border-slate-100 py-3">
+            <summary className="cursor-pointer text-sm font-bold text-[#0E7C7B]">وضعیت مراحل پروژه</summary>
+            <div className="mt-3"><ErpProcessStepper steps={lifecycleSteps} /></div>
+          </details>
+        </section>;
       })()}
 
       {/* Project Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs text-slate-500 font-semibold">پیشرفت کل پروژه</div>
           <div className="text-2xl font-extrabold text-[#0E7C7B] mt-2 tabular-nums">

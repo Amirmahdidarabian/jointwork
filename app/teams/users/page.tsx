@@ -14,14 +14,13 @@ import type { DisciplineKey, ProjectRole } from '@/lib/types';
 function UserFormContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialProjectId = searchParams.get('projectId') || '';
+  const projectId = searchParams.get('projectId') || '';
   const initialUserId = searchParams.get('userId') || '';
 
   const { state, apiFetch, refresh, showToast } = useJointwork();
 
   const [mode, setMode] = useState<'new' | 'edit'>(initialUserId ? 'edit' : 'new');
   const [selectedUserId, setSelectedUserId] = useState(initialUserId);
-  const [projectId, setProjectId] = useState(initialProjectId);
   const [draftOverrides, setDraftOverrides] = useState<{
     fullName?: string;
     email?: string;
@@ -38,7 +37,14 @@ function UserFormContent() {
   const [inviteUrl, setInviteUrl] = useState('');
   const [createInvite, setCreateInvite] = useState(false);
 
-  const activeProjectId = projectId || state?.projects[0]?.id || '';
+  const activeProjectId = state?.projects.find(p => p.id === projectId)?.id || state?.projects[0]?.id || '';
+  const [draftProject, setDraftProject] = useState(activeProjectId);
+  if (draftProject !== activeProjectId) {
+    setDraftProject(activeProjectId);
+    setDraftOverrides(p => ({ ...p, party: undefined, teamId: undefined, projectRole: undefined, positionTitle: undefined }));
+    setInviteUrl('');
+    setError(null);
+  }
   const projectTeams = useMemo(
     () => state?.teams.filter((t) => t.projectId === activeProjectId) ?? [],
     [state, activeProjectId]
@@ -125,7 +131,7 @@ function UserFormContent() {
         setMode('edit');
         await generateInvitation(json.user.id);
       } else {
-        router.push('/teams');
+        router.push('/teams?projectId=' + activeProjectId);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا');
@@ -141,7 +147,7 @@ function UserFormContent() {
         subtitle="هویت حرفه‌ای و عنوان شغلی کاربر مستقل از نقش پروژه‌ای او در هر پروژه نگهداری می‌شود."
         actions={
           <Link
-            href="/teams"
+            href={"/teams?projectId=" + activeProjectId}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 hover:bg-slate-50"
           >
             <ArrowRight className="w-4 h-4" />
@@ -303,8 +309,9 @@ function UserFormContent() {
                 id="mem-proj"
                 value={activeProjectId}
                 onChange={(e) => {
-                  setProjectId(e.target.value);
-                  setDraftOverrides((p) => ({ ...p, party: undefined, teamId: undefined, projectRole: undefined, positionTitle: '' }));
+                  const next = new URLSearchParams(searchParams.toString());
+                  next.set('projectId', e.target.value);
+                  router.replace('/teams/users?' + next.toString(), { scroll: false });
                 }}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >

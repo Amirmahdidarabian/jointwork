@@ -53,7 +53,7 @@ export function DelayInvestigationView({
     if (!state) return [];
     const list = initialProjectId
       ? state.tasks.filter((t) => t.projectId === initialProjectId)
-      : state.tasks;
+      : state.tasks.filter(t => can(t.projectId, 'view_activity_logs'));
     // Prioritize locked, conflicted, overdue, or already-investigated tasks
     const investigatedIds = new Set(state.delayInvestigations.map((d) => d.taskId));
     return [...list].sort((a, b) => {
@@ -64,7 +64,7 @@ export function DelayInvestigationView({
         (t.blockerNote ? 1 : 0);
       return score(b) - score(a);
     });
-  }, [state, initialProjectId]);
+  }, [state, initialProjectId, can]);
 
   const effectiveTask = useMemo(() => {
     if (selectedTaskId) {

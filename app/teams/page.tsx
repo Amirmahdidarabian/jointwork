@@ -2,20 +2,24 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { UserPlus, Award, Shield, Users } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { EmptyState, PageHeader } from '@/components/ui/JointworkPrimitives';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
+import { getTeamParty, rolesForParty } from '@/lib/projectOrganization';
 import { computeWorkloadSummary } from '@/lib/recommendations';
 import { toPersianDigits } from '@/lib/jalali';
 import type { ProjectRole } from '@/lib/types';
 
 export default function TeamsAndMembersPage() {
   const { state, getUser, can, apiFetch, refresh, showToast } = useJointwork();
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const selectedProjectId = useSearchParams().get('projectId');
+  const router = useRouter();
+  const [showEmpty, setShowEmpty] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const activeProjectId = selectedProjectId || state?.projects[0]?.id || '';
+  const activeProjectId = state?.projects.find(p => p.id === selectedProjectId)?.id || state?.projects[0]?.id || '';
 
   const teams = useMemo(
     () => state?.teams.filter((t) => t.projectId === activeProjectId) ?? [],
@@ -31,6 +35,9 @@ export default function TeamsAndMembersPage() {
 
   const canManage = can(activeProjectId, 'manage_members');
 
+  const occupied = teams.filter(t => memberships.some(m => m.teamId === t.id));
+  const visibleTeams = showEmpty || !occupied.length ? teams : occupied;
+  const allowManagers = can(activeProjectId, 'manage_roles');
   const handleChangeRole = async (userId: string, teamId: string, projectRole: ProjectRole) => {
     setBusyId(userId);
     try {
@@ -59,8 +66,7 @@ export default function TeamsAndMembersPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="مدیریت تیم‌ها و اعضا"
-        subtitle="مرور تیم‌های تخصصی معماری، عمران، برق و تأسیسات در هر پروژه و مدیریت عضویت، نقش و ارزیابی مهارت‌ها"
+        title="بانک افراد و تیم‌ها"
         actions={
           <>
             <Link
@@ -68,17 +74,17 @@ export default function TeamsAndMembersPage() {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-medium hover:bg-[#0A6261]"
             >
               <UserPlus className="w-4 h-4" />
-              <span>افزودن / ویرایش کاربر</span>
+              <span>افزودن یا ویرایش همکار</span>
             </Link>
             <Link
-              href="/teams/skills"
+              href={"/teams/skills?projectId=" + activeProjectId}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               <Award className="w-4 h-4 text-[#0E7C7B]" />
-              <span>ارزیابی مهارت و عملکرد</span>
+              <span>ارزیابی مهارت</span>
             </Link>
             <Link
-              href="/teams/roles"
+              href={"/teams/roles?projectId=" + activeProjectId}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               <Shield className="w-4 h-4 text-[#0E7C7B]" />
@@ -97,7 +103,7 @@ export default function TeamsAndMembersPage() {
           <select
             id="team-proj"
             value={activeProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
+            onChange={(e) => router.replace('/teams?projectId=' + e.target.value)}
             className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
           >
             {state.projects.map((p) => (
@@ -112,11 +118,17 @@ export default function TeamsAndMembersPage() {
         </div>
       </div>
 
+      {occupied.length > 0 && occupied.length < teams.length && (
+        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+          <input type="checkbox" checked={showEmpty} onChange={event => setShowEmpty(event.target.checked)} className="size-4 accent-teal-700" />
+          نمایش تیم‌های بدون عضو ({toPersianDigits(teams.length - occupied.length)})
+        </label>
+      )}
       {teams.length === 0 ? (
         <EmptyState title="تیمی برای این پروژه تعریف نشده است" />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {teams.map((team) => {
+          {visibleTeams.map((team) => {
             const teamMembers = memberships.filter((m) => m.teamId === team.id);
             return (
               <section
@@ -181,7 +193,7 @@ export default function TeamsAndMembersPage() {
                               <select
                                 aria-label={`نقش ${u.fullName}`}
                                 value={mem.projectRole}
-                                disabled={busyId === u.id}
+                                disabled={busyId === u.id || (!allowManagers && mem.projectRole === 'project_manager')}
                                 onChange={(e) =>
                                   void handleChangeRole(
                                     u.id,
@@ -191,9 +203,9 @@ export default function TeamsAndMembersPage() {
                                 }
                                 className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
                               >
-                                <option value="project_manager">مدیر پروژه</option>
-                                <option value="team_lead">سرپرست تیم</option>
-                                <option value="team_member">عضو تیم</option>
+                                {rolesForParty(getTeamParty(team)).map(role => (
+                                  <option key={role} value={role} disabled={!allowManagers && role === 'project_manager'}>{PROJECT_ROLE_LABELS[role]}</option>
+                                ))}
                               </select>
                             ) : (
                               <span className="px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 text-xs font-semibold">

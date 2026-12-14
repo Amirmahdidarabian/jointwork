@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   Save,
   Sparkles,
@@ -25,6 +26,7 @@ import type { DisciplineKey } from '@/lib/types';
 
 export default function TeamSkillsPage() {
   const { state, getUser, can, apiFetch, refresh, showToast } = useJointwork();
+  const selectedProjectId = useSearchParams().get('projectId');
   const [activeTab, setActiveTab] = useState<'skills' | 'performance' | 'history'>('skills');
   const [selectedUserId, setSelectedUserId] = useState<string>('usr_sara');
   const [selectedDiscipline, setSelectedDiscipline] = useState<DisciplineKey>('architecture');
@@ -82,7 +84,7 @@ export default function TeamSkillsPage() {
 
   if (!state || !selectedUser || !activeRubric) return null;
 
-  const projectId = state.projects[0]?.id || '';
+  const projectId = state.projects.find(p => p.id === selectedProjectId)?.id || state.projects[0]?.id || '';
   const canManageMembers = projectId ? can(projectId, 'manage_members') : true;
 
   const currentScores: Record<string, number> = draftScores ?? (() => {

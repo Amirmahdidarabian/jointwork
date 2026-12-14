@@ -129,11 +129,13 @@ const TOUR_STEPS: TourStep[] = [
 
 export function ProjectSetupTour({
   activeProjectId,
+  projects,
   open,
   onOpen,
   onClose,
 }: {
   activeProjectId: string;
+  projects: { id: string; title: string }[];
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
@@ -179,8 +181,16 @@ export function ProjectSetupTour({
   const totalSteps = TOUR_STEPS.length;
   const progressPct = Math.round(((stepIndex + 1) / totalSteps) * 100);
 
+  const [selectedId, setSelectedId] = useState('');
+  const targetId = activeProjectId || (projects.length === 1 ? projects[0].id : projects.find(p => p.id === selectedId)?.id);
+  const requiresSelection = stepIndex > 0 && !activeProjectId && projects.length > 1;
+  const selector = requiresSelection && <select aria-label="پروژهٔ راهنما" value={targetId || ''} onChange={e => setSelectedId(e.target.value)}
+    className="w-full min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-sm">
+    <option value="" disabled>پروژه را انتخاب کنید</option>
+    {projects.map(p => <option value={p.id} key={p.id}>{p.title}</option>)}
+  </select>;
   const handleGoToStepPage = () => {
-    const target = activeProjectId ? currentStep.getHref(activeProjectId) : '/projects/new';
+    const target = targetId ? currentStep.getHref(targetId) : '/projects/new';
     setDocked(true);
     router.push(target);
   };
@@ -259,9 +269,11 @@ export function ProjectSetupTour({
 
           <p className="text-[11.5px] leading-relaxed text-slate-600">{currentStep.description}</p>
 
+          {selector}
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
+              disabled={requiresSelection && !targetId}
               onClick={handleGoToStepPage}
               className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0E7C7B] hover:underline"
             >
@@ -419,15 +431,17 @@ export function ProjectSetupTour({
             </ul>
           </div>
 
+          {selector}
           <div className="flex items-center justify-between flex-wrap gap-2 pt-1">
             <button
               type="button"
               data-testid="tour-go-to-page-btn"
+              disabled={requiresSelection && !targetId}
               onClick={handleGoToStepPage}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0E7C7B] text-[#0E7C7B] bg-[#E6F6F3]/60 hover:bg-[#E6F6F3] text-xs font-semibold transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span>{currentStep.ctaLabel}</span>
+              <span>{!projects.length ? TOUR_STEPS[0].ctaLabel : currentStep.ctaLabel}</span>
             </button>
             <span className="text-[11px] text-slate-400">
               با کلیک روی این دکمه، به صفحه مربوطه می‌روید و راهنما به‌صورت کوچک در گوشه صفحه باقی می‌ماند.

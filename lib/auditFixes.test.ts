@@ -63,9 +63,8 @@ function makeChunkedStream(buf: Buffer, chunkSize: number, failAfterBytes?: numb
 }
 
 function runTsxWorker(script: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  const tsxLoader = require.resolve('tsx');
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', tsxLoader, '-e', script], {
+    const child = spawn(process.execPath, ['--import', 'tsx', '-e', script], {
       cwd: process.cwd(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });

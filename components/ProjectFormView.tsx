@@ -154,10 +154,9 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
   };
 
   return (
-    <div className="max-w-3xl mx-auto">
+    <div className="max-w-4xl mx-auto">
       <PageHeader
         title={existing ? 'ویرایش پروژه' : 'ایجاد پروژه جدید'}
-        subtitle="تعریف مشخصات اصلی، تاریخ شروع، مدت هدف، مدیر مسئول و اعضای اولیه پروژه ساختمانی"
         actions={
           <Link
             href={existing ? `/projects/${existing.id}` : '/projects'}
@@ -177,8 +176,9 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
 
       <form
         onSubmit={handleSubmit}
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+        className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-5"
       >
+        <h2 className="font-bold text-base">مشخصات پروژه</h2>
         <div className="space-y-1.5">
           <label htmlFor="project-title-input" className="block text-xs font-semibold text-slate-700">
             عنوان پروژه
@@ -191,7 +191,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="مثلاً: برج مسکونی نگین"
-              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0E7C7B] focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0E7C7B] focus:outline-none"
             />
             <button
               type="button"
@@ -260,6 +260,9 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
             </select>
           </div>
 
+        </div>
+        <h2 className="font-bold text-base border-t border-slate-200 pt-4">زمان‌بندی</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label htmlFor="project-start-input" className="block text-xs font-semibold text-slate-700">
               تاریخ شروع
@@ -351,7 +354,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
                 <span>
                   {polishingScope
                     ? 'در حال ویرایش معماری...'
-                    : 'اصلاح املا و نگارش معماری با AI'}
+                    : 'ویرایش با هوش مصنوعی'}
                 </span>
               </button>
             </div>
@@ -359,10 +362,10 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
 
           <textarea
             id="project-scope-textarea"
-            rows={5}
+            rows={3}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="شرح خلاصه موقعیت، زیربنا، کاربری، سیستم سازه و اهداف کلیدی پروژه را بنویسید، سپس با دکمه AI آن را به متن حرفه‌ای معماری تبدیل کنید..."
+            placeholder="موقعیت، زیربنا، کاربری و اهداف پروژه…"
             className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm leading-relaxed focus:border-[#0E7C7B] focus:outline-none"
           />
 
@@ -383,16 +386,17 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
 
         {/* Initial Team Assignment from Organization People Bank (New Project only) */}
         {!existing && (
-          <div className="border-t border-slate-200 pt-5 space-y-3">
+          <details className="border-t border-slate-200 pt-4 space-y-3">
+            <summary className="cursor-pointer text-sm font-bold text-[#0E7C7B]">اعضای اولیه پروژه · {initialMembers.length ? initialMembers.length + ' نفر' : 'اختیاری'}</summary>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-[#0E7C7B]" />
                 <div>
                   <div className="text-xs font-bold text-[#0F2537]">
-                    انتخاب اعضای اولیه پروژه از بانک افراد (اختیاری)
+                    انتخاب از بانک افراد
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    پس از ایجاد پروژه نیز می‌توانید در تب «تیم پروژه» اعضا را اضافه یا ویرایش کنید.
+                    بعداً هم می‌توانید از بخش «اعضای پروژه» همکار اضافه کنید.
                   </div>
                 </div>
               </div>
@@ -472,7 +476,7 @@ export function ProjectFormView({ existing }: { existing?: Project }) {
                 })}
               </div>
             )}
-          </div>
+          </details>
         )}
 
         <div className="flex items-center justify-end gap-3 pt-2">

@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { areas, areaForPath, usedIn } from './knowledgeRoutes';
+import { selectedExcerpts,localPrompt,projectBook } from './knowledgeAi';
+import type { Hit } from './knowledge';
 import assert from 'node:assert/strict';
 import {
   CONSTRUCTION_RAG_CORPUS,
@@ -104,4 +107,35 @@ test('normalizePersianText & filterDuplicateSuggestedTasks remove already existi
     []
   );
   assert.equal(deduped.length, 2);
+});
+
+test('all 15 public banks are mapped and nested project pages keep the right scope',()=>{
+  for(let n=1;n<=15;n++)assert.ok(usedIn(n).length);
+  for(const area of Object.values(areas))assert.ok(area.groups.every(g=>g>0&&g<=15));
+  assert.equal(areaForPath('/projects/x/tasks/new'),'tasks');
+  assert.equal(areaForPath('/projects/y/files/evidence'),'files');
+  assert.equal(areaForPath('/projects/z/bim?tab=cost'),'bim');
+  assert.equal(areaForPath('/teams/skills'),'team');
+  assert.equal(areaForPath('/workspace/gantt'),'gantt');
+  assert.equal(areaForPath('/projects/bim'),'projects');
+  assert.equal(areaForPath('/projects/x/meetings/record'),'meetings');
+  assert.equal(areaForPath('/projects/x/client'),'client');
+  assert.equal(areaForPath('/__proto__'),'home');
+});
+
+test('project template follows the actual building when the category is broad',()=>{
+  assert.equal(projectBook('ویلای شمال','مسکونی'),'villa');
+  assert.equal(projectBook('ساختمان اداری','اداری و تجاری'),'office');
+  assert.equal(projectBook('مدرسه','درمانی و آموزشی'),undefined);
+  assert.equal(projectBook('نمونه','مسکونی'),'residential');
+});
+
+test('local answers only use known passages and reject unsupported model choices',()=>{
+  const h:Hit={id:'a',title:'تحویل',text:'متن شاهد',source:'sample',group:14,kind:'guide'};
+  const items=[h,{...h,id:'b',kind:'pending'},{...h,id:'c',method:'ocr'}];
+  assert.deepEqual(selectedExcerpts(items,[0,1,1,2,3,7,-1,'1']),[h]);
+  assert.deepEqual(selectedExcerpts(items,{answer:'ساختگی'}),[]);
+  assert.deepEqual(selectedExcerpts(items,[]),[]);
+  assert.equal(localPrompt('original',[]),'original');
+  assert.ok(localPrompt('original',[h]).includes(h.text));
 });

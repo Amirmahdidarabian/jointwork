@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Shield, ArrowRight } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner, PageHeader, PermissionDenied } from '@/components/ui/JointworkPrimitives';
@@ -17,12 +18,13 @@ const ROLES: Exclude<ProjectRole, 'client' | 'partner'>[] = ['project_manager', 
 
 export default function RolesAndPermissionsPage() {
   const { state, can, apiFetch, refresh, showToast } = useJointwork();
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const selectedProjectId = useSearchParams().get('projectId');
+  const router = useRouter();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!state) return null;
-  const activeProjectId = selectedProjectId || state.projects[0]?.id || '';
+  const activeProjectId = state?.projects.find(p => p.id === selectedProjectId)?.id || state.projects[0]?.id || '';
   const canManageRoles = can(activeProjectId, 'manage_roles');
 
   const matrix =
@@ -62,7 +64,7 @@ export default function RolesAndPermissionsPage() {
         subtitle="مدیریت مجوزهای سطح پروژه برای هر نقش (شامل کنترل خرید، تأیید فاکتور، BIM و سوابق فعالیت)"
         actions={
           <Link
-            href="/teams"
+            href={"/teams?projectId=" + activeProjectId}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 hover:bg-slate-50"
           >
             <ArrowRight className="w-4 h-4" />
@@ -80,7 +82,7 @@ export default function RolesAndPermissionsPage() {
           <select
             id="role-proj"
             value={activeProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
+            onChange={(e) => router.replace('/teams/roles?projectId=' + e.target.value)}
             className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
           >
             {state.projects.map((p) => (

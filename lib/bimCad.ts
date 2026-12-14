@@ -914,6 +914,12 @@ export function findArchiCadSnap(
   };
 }
 
+// Drawing a rectangle creates multiple elements within the same millisecond.
+function newCadId(): string {
+  const words = crypto.getRandomValues(new Uint32Array(3));
+  return Array.from(words, word => word.toString(36).padStart(7, '0')).join('').toUpperCase();
+}
+
 /**
  * ArchiCAD-style 2-point Wall or Beam constructor supporting Reference Line Location (Center, Outside, Inside, Core Outside, Core Inside)
  * & Composite Assembly metadata.
@@ -983,7 +989,7 @@ export function createWallOrBeamFromPoints(
   const calc = computeElementTakeoffValue(opts.ifcType, dimensions);
 
   return {
-    globalId: `AC_${opts.ifcType.replace('Ifc', '').toUpperCase()}_${Date.now().toString(36).toUpperCase()}_${Math.floor(Math.random() * 900 + 100)}`,
+    globalId: `AC_${opts.ifcType.replace('Ifc', '').toUpperCase()}_${newCadId()}`,
     expressId: Math.floor(2000 + Math.random() * 7500),
     name: opts.name,
     ifcType: opts.ifcType,
@@ -1110,7 +1116,7 @@ export function createSlabFromCorners(
   const dimensions: [number, number, number] = [w, opts.thickness, d];
   const calc = computeElementTakeoffValue('IfcSlab', dimensions);
   return {
-    globalId: `AC_SLAB_${Date.now().toString(36).toUpperCase()}_${Math.floor(Math.random() * 90 + 10)}`,
+    globalId: `AC_SLAB_${newCadId()}`,
     expressId: Math.floor(2000 + Math.random() * 7500),
     name: opts.name,
     ifcType: 'IfcSlab',

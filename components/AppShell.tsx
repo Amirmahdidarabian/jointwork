@@ -1,57 +1,18 @@
 'use client';
-import { reviewQueue, projectDestination } from '@/lib/workflow';
-
+import { KnowledgeAssistant } from './KnowledgeAssistant';
+import { projectDestination } from '@/lib/workflow';
+import { navigation, WorkspaceNav, NavigationDialog, type Picker } from './WorkspaceNavigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
-  LayoutDashboard,
-  FolderKanban,
-  Users,
-  Briefcase,
-  ClipboardCheck,
-  GanttChartSquare,
-  MessageSquare,
-  Mic,
-  FileText,
-  GitBranch,
-  Bell,
-  History,
-  Menu,
-  X,
-  ChevronDown,
-  ShieldCheck,
-  RefreshCw,
-  Boxes,
-  ShoppingCart,
-  Cuboid,
-  ClockAlert,
-  Activity,
-  Settings,
-  Search,
-  CornerDownLeft,
-  Compass,
-  UserCheck,
-  LogOut,
+  FolderKanban, Bell, Menu, X, ChevronDown, RefreshCw, Boxes,
+  Settings, Search, Compass, LogOut, Plus,
 } from 'lucide-react';
 import { useJointwork, useJointworkToast } from './JointworkProvider';
 import { AuthScreen } from './AuthScreen';
 import { ProjectSetupTour } from './ProjectSetupTour';
 import { toPersianDigits } from '@/lib/jalali';
-
-interface NavItem {
-  href: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  matchPrefix?: string;
-  badgeCount?: number;
-}
-
-interface NavGroup {
-  id: string;
-  title: string;
-  items: NavItem[];
-}
 
 /**
  * Isolated toast renderer so toast state changes never trigger re-renders of AppShell or page content.
@@ -80,7 +41,7 @@ function getBreadcrumbs(
   projects: Array<{ id: string; title: string }>
 ): Array<{ label: string; href?: string }> {
   const crumbs: Array<{ label: string; href?: string }> = [];
-  if (pathname === '/') return [{ label: 'امروز' }];
+  if (pathname === '/') return [{ label: 'خانه' }];
 
   const parts = pathname.split('/').filter(Boolean);
   if (parts[0] === 'projects') {
@@ -95,7 +56,11 @@ function getBreadcrumbs(
       });
       const sub = parts[2];
       if (sub === 'edit') crumbs.push({ label: 'ویرایش پروژه' });
-      else if (sub === 'team') crumbs.push({ label: 'تیم و اعضای پروژه' });
+      else if (sub === 'team') {
+        crumbs.push({ label: 'اعضای پروژه', href: '/projects/' + parts[1] + '/team' });
+        if (parts[3]) crumbs.push({ label: 'جدول مسئولیت‌ها' });
+      } else if (sub === 'organization') crumbs.push({ label: 'چارت سازمانی' });
+      else if (sub === 'client') crumbs.push({ label: 'پنل پروژه' });
       else if (sub === 'procurement') crumbs.push({ label: 'کنترل خرید و مصالح' });
       else if (sub === 'bim') crumbs.push({ label: 'نمایشگر BIM' });
       else if (sub === 'tasks') {
@@ -111,19 +76,25 @@ function getBreadcrumbs(
         if (parts[3] === 'record') crumbs.push({ label: 'ضبط جلسه و بارگذاری فایل صوتی' });
         else if (parts[3]) crumbs.push({ label: 'متن و تحلیل صورت‌جلسه' });
       } else if (sub === 'reports') crumbs.push({ label: 'فهرست گزارش‌ها' });
-      else if (sub === 'decisions') crumbs.push({ label: 'تصمیم‌ها و درخواست‌های تغییر' });
-      else if (sub === 'files') crumbs.push({ label: 'فایل‌ها و مستندات پروژه' });
+      else if (sub === 'decisions') {
+        crumbs.push({ label: 'تصمیم‌ها و تغییرات', href: '/projects/' + parts[1] + '/decisions' });
+        if (parts[3]) crumbs.push({ label: parts[3] === 'new' ? 'ثبت درخواست' : 'جزئیات پرونده' });
+      }
+      else if (sub === 'files') {
+        crumbs.push({ label: 'فایل‌ها و اسناد', href: '/projects/' + parts[1] + '/files' });
+        if (parts[3]) crumbs.push({ label: 'شواهد اسناد' });
+      }
       else if (sub === 'audit') crumbs.push({ label: 'تاریخچهٔ تغییرات' });
     }
     return crumbs;
   }
 
   const map: Record<string, string> = {
-    teams: 'مدیریت تیم‌ها و اعضا',
+    ask: 'پرسش مهندسی', knowledge: 'بانک دانش', teams: 'بانک افراد', research: 'ارزیابی پژوهش', 'rate-library': 'کتابخانهٔ فهرست‌بها',
     workspace: 'کارتابل شخصی',
     approvals: 'کارتابل بررسی و تأیید',
     gantt: 'نمودار گانت پروژه',
-    chat: 'چت داخلی',
+    chat: 'گفت‌وگو',
     meetings: 'فهرست جلسات و مکالمات',
     reports: 'فهرست گزارش‌ها',
     decisions: 'تصمیم‌ها و درخواست‌های تغییر',
@@ -152,12 +123,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { state, can, authStatus, loading, error, refresh, logout } = useJointwork();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
-  const [quickQuery, setQuickQuery] = useState('');
+  const [picker, setPicker] = useState<Picker | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const handleOpenTour = useCallback(() => setTourOpen(true), []);
   const handleCloseTour = useCallback(() => setTourOpen(false), []);
 
+  const accountRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function closeOutside(event: Event) {
+      if (!accountRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
+    };
+  }, [accountMenuOpen]);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
   const mobileCloseBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -172,9 +155,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setQuickJumpOpen((v) => !v);
+        setMobileMenuOpen(false);
+        setAccountMenuOpen(false);
+        setPicker(value => value ? null : 'search');
       } else if (e.key === 'Escape') {
-        setQuickJumpOpen(false);
+        setPicker(null);
         setAccountMenuOpen(false);
         if (mobileMenuOpen) {
           setMobileMenuOpen(false);
@@ -226,235 +211,85 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [state]
   );
 
-  const urlId = pathname.match(/^\/projects\/([^/]+)/)?.[1] || params.get('projectId') ||
-    state?.reports.find(r => r.id === pathname.split('/')[2] && pathname.startsWith('/reports/'))?.projectId;
-  const activeProjectId = state?.projects.find(p => p.id === urlId)?.id || '';
-  const isInsideProject = !!activeProjectId;
-  const pendingApprovalsCount = state ? reviewQueue(state, activeProjectId).count : 0;
 
-  const openDiscrepanciesCount = useMemo(
-    () =>
-      state?.procurementDiscrepancies.filter(
-        (d) => d.status === 'open' && d.projectId === activeProjectId
-      ).length ?? 0,
-    [state, activeProjectId]
-  );
+  const reportId = pathname.startsWith('/reports/') ? pathname.split('/')[2] : '';
+  const routeId = pathname.match(/^\/projects\/([^/]+)/)?.[1] ||
+    state?.reports.find(report => report.id === reportId)?.projectId || params.get('projectId');
+  const needsProject = pathname.startsWith('/teams') || pathname === '/research/evaluation';
+  const activeProjectId = state?.projects.find(p => p.id === routeId)?.id ||
+    (needsProject ? state?.projects[0]?.id : '') || '';
+  const portalProject = state?.portalProjects?.find(p => p.id === routeId);
+  const menu = useMemo(() => state ? navigation(state, activeProjectId, can) : null, [state, activeProjectId, can]);
+  const breadcrumbs = getBreadcrumbs(pathname, [...(state?.projects ?? []), ...(state?.portalProjects ?? [])]);
+  if (portalProject) breadcrumbs.splice(0, 2, {label: portalProject.title, href: '/workspace'});
+  if (pathname === '/' && activeProjectId) breadcrumbs.push({label: state?.projects.find(p => p.id === activeProjectId)?.title || 'پروژه'});
 
-  const projectHref = useCallback(
-    (subPath: string, fallback = '/projects') =>
-      activeProjectId ? `/projects/${activeProjectId}${subPath}` : fallback,
-    [activeProjectId]
-  );
-
-  const navGroups: NavGroup[] = useMemo(
-    () => [
-      {
-        id: 'executive',
-        title: 'میزکار اجرایی',
-        items: [
-          { href: activeProjectId ? '/?projectId='+activeProjectId : '/', label: 'امروز', icon: LayoutDashboard },
-          { href: '/workspace', label: 'کارتابل شخصی', icon: Briefcase, matchPrefix: '/workspace' },
-          { href: '/research/evaluation', label: 'ارزیابی پژوهش', icon: ClipboardCheck, matchPrefix: '/research/evaluation' },
-          {
-            href: isInsideProject && activeProjectId ? `/approvals?projectId=${activeProjectId}` : '/approvals',
-            label: 'بررسی و تأیید',
-            icon: ClipboardCheck,
-            matchPrefix: '/approvals',
-            badgeCount: pendingApprovalsCount,
-          },
-        ],
-      },
-      {
-        id: 'engineering',
-        title: 'مهندسی و زمان‌بندی',
-        items: [
-          { href: '/projects', label: 'پروژه‌ها', icon: FolderKanban, matchPrefix: '/projects' },
-          {
-            href: projectHref('/gantt'),
-            label: 'نمودار گانت',
-            icon: GanttChartSquare,
-            matchPrefix: '/gantt',
-          },
-          {
-            href: projectHref('/bim'),
-            label: 'نمایشگر BIM',
-            icon: Cuboid,
-          },
-          { href: '/delay', label: 'بررسی علت تأخیر', icon: ClockAlert, matchPrefix: '/delay' },
-        ],
-      },
-      {
-        id: 'procurement',
-        title: 'تدارکات و کنترل هزینه',
-        items: [
-          {
-            href: projectHref('/procurement'),
-            label: 'خرید، انبار و فاکتور',
-            icon: ShoppingCart,
-            badgeCount: openDiscrepanciesCount,
-          },
-          {
-            href: isInsideProject && activeProjectId ? `/projects/${activeProjectId}/decisions` : '/decisions',
-            label: 'تصمیم‌ها و تغییرات',
-            icon: GitBranch,
-            matchPrefix: '/decisions',
-          },
-        ],
-      },
-      {
-        id: 'governance',
-        title: 'هماهنگی و حاکمیت',
-        items: [
-          {
-            href: projectHref('/team', '/teams'),
-            label: 'تیم و اعضای پروژه',
-            icon: UserCheck,
-          },
-          { href: '/teams', label: 'بانک افراد سازمان', icon: Users, matchPrefix: '/teams' },
-          {
-            href: projectHref('/meetings', '/projects'),
-            label: 'جلسات و مکالمات',
-            icon: Mic,
-            matchPrefix: '/meetings',
-          },
-          { href: '/chat', label: 'چت داخلی', icon: MessageSquare, matchPrefix: '/chat' },
-          {
-            href: isInsideProject && activeProjectId ? `/projects/${activeProjectId}/reports` : '/reports',
-            label: 'گزارش‌ها',
-            icon: FileText,
-            matchPrefix: '/reports',
-          },
-          {
-            href: isInsideProject && activeProjectId ? `/projects/${activeProjectId}/audit` : '/audit',
-            label: 'تاریخچهٔ تغییرات',
-            icon: History,
-            matchPrefix: '/audit',
-          },
-        ],
-      },
-    ].map(group => ({...group, items: group.items.filter(item => {
-      if (!state?.projects.length) return ['/', '/workspace'].includes(item.href);
-      if (item.label === 'خرید، انبار و فاکتور') return state.projects.some(p => (!activeProjectId || activeProjectId === p.id) && (can(p.id, 'manage_procurement') || can(p.id,'verify_invoices')));
-      if (item.label === 'جلسات و مکالمات' && activeProjectId) return can(activeProjectId, 'access_meetings');
-      if (item.label === 'تاریخچهٔ تغییرات' && activeProjectId) return can(activeProjectId,'view_activity_logs') || can(activeProjectId,'approve_changes') || can(activeProjectId,'manage_roles');
-      return true;
-    })})).filter(group => group.items.length),
-    [activeProjectId, isInsideProject, pendingApprovalsCount, openDiscrepanciesCount, projectHref, state, can]
-  );
-
-  const flatNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
-
-  const quickResults = useMemo(() => {
-    const q = quickQuery.trim().toLowerCase();
-    const entries: Array<{ label: string; category: string; href: string }> = [
-      ...flatNavItems.map((i) => ({ label: i.label, category: 'ماژول ERP', href: i.href })),
-      ...(state?.projects ?? []).map((p) => ({
-        label: p.title,
-        category: 'پروژه',
-        href: `/projects/${p.id}`,
-      })),
-      ...(state?.tasks ?? []).slice(0, 12).map((t) => ({
-        label: t.title,
-        category: 'فعالیت پروژه',
-        href: `/projects/${t.projectId}/tasks/${t.id}`,
-      })),
-    ];
-    if (!q) return entries.slice(0, 10);
-    return entries.filter((e) => e.label.toLowerCase().includes(q)).slice(0, 10);
-  }, [quickQuery, flatNavItems, state?.projects, state?.tasks]);
-
-  const breadcrumbs = useMemo(
-    () => getBreadcrumbs(pathname, state?.projects ?? []),
-    [pathname, state?.projects]
-  );
-
-  const isNavActive = (item: NavItem) => {
-    const baseHref = item.href.split('?')[0];
-    if (baseHref === '/') return pathname === '/';
-    if (baseHref.includes('/procurement')) return pathname.includes('/procurement');
-    if (baseHref.includes('/bim')) return pathname.includes('/bim');
-    if (baseHref === '/delay') return pathname === '/delay' || pathname.endsWith('/delay');
-    if (baseHref.includes('/gantt')) return pathname.includes('/gantt');
-    if (baseHref.includes('/meetings')) return pathname.includes('/meetings');
-    if (baseHref.endsWith('/team')) return pathname.endsWith('/team');
-    if (baseHref === '/reports' || baseHref.endsWith('/reports'))
-      return pathname.startsWith('/reports') || pathname.includes('/reports');
-    if (baseHref === '/decisions' || baseHref.endsWith('/decisions'))
-      return pathname.startsWith('/decisions') || pathname.includes('/decisions');
-    if (baseHref === '/audit' || baseHref.endsWith('/audit'))
-      return pathname.startsWith('/audit') || pathname.includes('/audit');
-    if (baseHref === '/teams')
-      return pathname === '/teams' || pathname === '/teams/users' || pathname === '/teams/skills';
-    if (baseHref === '/projects') {
-      return (
-        pathname === '/projects' ||
-        (pathname.startsWith('/projects/') &&
-          !pathname.includes('/procurement') &&
-          !pathname.includes('/bim') &&
-          !pathname.includes('/gantt') &&
-          !pathname.includes('/meetings') &&
-          !pathname.includes('/reports') &&
-          !pathname.includes('/decisions') &&
-          !pathname.includes('/audit') &&
-          !pathname.endsWith('/team') &&
-          !pathname.endsWith('/delay'))
-      );
+  function handleProjectSwitch(id: string) {
+    closeMobileMenu();
+    if (state?.portalProjects?.some(p => p.id === id)) {
+      router.push('/projects/' + id + '/client');
+      return;
     }
-    return item.matchPrefix ? pathname.startsWith(item.matchPrefix) : pathname === baseHref;
-  };
-
-  const handleProjectSwitch = (nextProjectId: string) => {
-    const target = projectDestination(pathname, nextProjectId);
-    if ((target.endsWith('/procurement') && !can(nextProjectId,'manage_procurement') && !can(nextProjectId,'verify_invoices')) ||
-        (target.endsWith('/meetings') && !can(nextProjectId,'access_meetings')) ||
-        (target.endsWith('/audit') && !can(nextProjectId,'view_activity_logs') && !can(nextProjectId,'approve_changes') && !can(nextProjectId,'manage_roles'))) {
-      router.push('/projects/' + nextProjectId);
+    if (!id) {
+      router.push(['/', '/approvals', '/delay', '/rate-library', '/knowledge', '/ask'].includes(pathname) ? pathname : '/projects');
+      return;
+    }
+    if (pathname === '/teams/users') {
+      const next = new URLSearchParams(params.toString());
+      next.set('projectId', id);
+      router.push('/teams/users?' + next.toString(), {scroll: false});
+      return;
+    }
+    if (pathname === '/delay' && !can(id, 'view_activity_logs')) {
+      router.push('/projects/' + id);
+      return;
+    }
+    if (needsProject || pathname === '/delay' || pathname === '/rate-library' || pathname === '/knowledge' || pathname === '/ask') {
+      router.push(pathname + '?projectId=' + id);
+      return;
+    }
+    const target = projectDestination(pathname, id);
+    if ((target.endsWith('/procurement') && !can(id,'manage_procurement') && !can(id,'verify_invoices')) ||
+        (target.endsWith('/meetings') && !can(id,'access_meetings')) ||
+        (target.endsWith('/audit') && !can(id,'view_activity_logs') && !can(id,'approve_changes') && !can(id,'manage_roles'))) {
+      router.push('/projects/' + id);
     } else router.push(target);
-  };
+  }
 
-  const renderGroupedNav = (onNavigate?: () => void) => (
-    <div className="space-y-2.5">
-      {navGroups.map((group) => (
-        <div key={group.id}>
-          <div className="px-3 mb-1 text-[10px] font-bold tracking-wide text-slate-400">
-            {group.title}
-          </div>
-          <div className="space-y-0.5">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const active = isNavActive(item);
-              return (
-                <Link
-                  key={`${group.id}-${item.label}`}
-                  href={item.href}
-                  onClick={onNavigate}
-                  className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-[#0E7C7B] text-white'
-                      : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.badgeCount && item.badgeCount > 0 ? (
-                    <span
-                      className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded ${
-                        active ? 'bg-white/20 text-white' : 'bg-[#0E7C7B]/30 text-[#5EEAD4]'
-                      }`}
-                    >
-                      {toPersianDigits(item.badgeCount)}
-                    </span>
-                  ) : null}
-                </Link>
-              );
-            })}
-          </div>
+  const sidebar = (mobile: boolean) => {
+    if (!state || !menu) return null;
+    const projectList = [...state.projects, ...(state.portalProjects ?? [])];
+    return <>
+      <div className="flex items-center px-5 h-16 border-b border-white/10 gap-3 shrink-0">
+        <Link href="/" onClick={closeMobileMenu} className="inline-flex items-center gap-2.5">
+          <Boxes className="size-7 text-teal-300" />
+          <span dir="ltr" className="font-sans text-xl font-bold tracking-tight text-white">Jointwork</span>
+        </Link>
+        {mobile && <button type="button" ref={mobileCloseBtnRef} aria-label="بستن منو" onClick={closeMobileMenu} className="ms-auto p-2 rounded-lg hover:bg-white/10"><X className="size-5" /></button>}
+      </div>
+      {projectList.length > 0 && <div className="px-3 pt-4 pb-1 shrink-0">
+        <div className="relative flex items-center rounded-xl border border-white/15 bg-white/5">
+          <FolderKanban className="absolute right-3 size-4 text-teal-300 pointer-events-none" />
+          <select aria-label="انتخاب پروژه" id={mobile ? 'mobile-project-select' : 'sidebar-project-select'}
+            className="w-full cursor-pointer appearance-none truncate rounded-xl bg-transparent py-2.5 pe-8 ps-10 text-sm font-bold text-white focus:outline-teal-400"
+            value={portalProject?.id || activeProjectId} onChange={e => handleProjectSwitch(e.target.value)}>
+            <option value="" className="bg-white text-slate-800">همهٔ پروژه‌ها</option>
+            {projectList.map(p => <option key={p.id} value={p.id} className="bg-white text-slate-800">{p.title}</option>)}
+          </select>
+          <ChevronDown className="absolute left-2.5 size-4 text-slate-300 pointer-events-none" />
         </div>
-      ))}
-    </div>
-  );
+      </div>}
+      <WorkspaceNav key={state.currentUser.id + pathname + activeProjectId} menu={menu} pathname={pathname}
+        userId={state.currentUser.id} onNavigate={closeMobileMenu}
+        choose={item => { closeMobileMenu(); setPicker(item); }} />
+      <div className="p-3 border-t border-white/10 shrink-0">
+        <Link href="/settings" aria-current={pathname === '/settings' ? 'page' : undefined}
+          className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-200 hover:bg-white/10 aria-[current=page]:bg-[#0E7C7B]" onClick={closeMobileMenu}>
+          <Settings className="size-[18px]" />تنظیمات
+        </Link>
+      </div>
+    </>;
+  };
 
   if (authStatus === 'loading') {
     return (
@@ -483,241 +318,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="jw-shell-root min-h-screen flex bg-[#F2F6F8] text-[#0F2537]">
-      {/* Desktop Right-Side Dark Navy Sidebar */}
-      <aside
-        aria-label="منوی اصلی"
-        data-testid="erp-sidebar"
-        className="hidden lg:flex lg:flex-col w-[248px] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-screen select-none border-l border-[#19354B]"
-      >
-        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-[#0E7C7B]/20 border border-[#14B8A6]/40 flex items-center justify-center text-[#2DD4BF]">
-            <Boxes className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <span className="block text-base font-bold tracking-tight text-white leading-none" dir="ltr">
-              Jointwork
-            </span>
-            <span className="block text-[10px] text-slate-400 mt-0.5">سامانه ERP و کنترل پروژه</span>
-          </div>
-        </div>
 
-        {/* Active Project Selector (Procore / Linear Workspace Context) */}
-        {state && state.projects.length > 0 && (
-          <div className="px-3 py-2 border-b border-white/10 shrink-0">
-            <label htmlFor="sidebar-project-select" className="block text-[10px] text-slate-400 mb-1 px-1">
-              پروژه فعال
-            </label>
-            <select
-              id="sidebar-project-select"
-              value={activeProjectId}
-              onChange={(e) => handleProjectSwitch(e.target.value)}
-              className="w-full rounded-lg bg-white/8 border border-white/12 px-2.5 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-[#2DD4BF]"
-            >
-              {(!activeProjectId || pathname === '/approvals' || pathname === '/') && <option value="" className="text-slate-800">همهٔ پروژه‌ها</option>}
-              {state.projects.map((p) => (
-                <option key={p.id} value={p.id} className="text-[#0F2537] bg-white">
-                  {p.title}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        <nav className="flex-1 overflow-y-auto px-3 py-2.5">{renderGroupedNav()}</nav>
-
-        <div className="p-2.5 border-t border-white/10 grid grid-cols-2 gap-1 shrink-0">
-          <Link
-            href="/activity"
-            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors truncate ${
-              pathname === '/activity'
-                ? 'bg-[#0E7C7B] text-white'
-                : 'text-slate-300 hover:bg-white/8 hover:text-white'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">سوابق فعالیت</span>
-          </Link>
-          <Link
-            href="/teams/roles"
-            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors truncate ${
-              pathname === '/teams/roles'
-                ? 'bg-[#0E7C7B] text-white'
-                : 'text-slate-300 hover:bg-white/8 hover:text-white'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">نقش‌ها</span>
-          </Link>
-          <Link
-            href="/notifications"
-            className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
-              pathname === '/notifications'
-                ? 'bg-[#0E7C7B] text-white'
-                : 'text-slate-300 hover:bg-white/8 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-1.5 truncate">
-              <Bell className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">اعلان‌ها</span>
-            </span>
-            {unreadCount > 0 && (
-              <span className="text-[10px] font-semibold tabular-nums bg-rose-500/90 text-white px-1 py-0.2 rounded">
-                {toPersianDigits(unreadCount)}
-              </span>
-            )}
-          </Link>
-          <Link
-            href="/settings"
-            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors truncate ${
-              pathname === '/settings'
-                ? 'bg-[#0E7C7B] text-white'
-                : 'text-slate-300 hover:bg-white/8 hover:text-white'
-            }`}
-          >
-            <Settings className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">تنظیمات</span>
-          </Link>
-        </div>
+      <aside aria-label="منوی اصلی" data-testid="erp-sidebar"
+        className="hidden lg:flex flex-col w-[264px] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh">
+        {sidebar(false)}
       </aside>
-
-      {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="منوی اصلی"
-          className="fixed inset-0 z-50 lg:hidden flex"
-        >
-          <div
-            ref={mobileDrawerRef}
-            className="jw-mobile-sidebar w-[264px] bg-[#0F2537] text-slate-100 h-full flex flex-col shadow-xl"
-          >
-            <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
-              <div className="flex items-center gap-2">
-                <Boxes className="w-5 h-5 text-[#2DD4BF]" />
-                <span className="text-base font-bold text-white" dir="ltr">
-                  Jointwork
-                </span>
-              </div>
-              <button
-                ref={mobileCloseBtnRef}
-                type="button"
-                aria-label="بستن منو"
-                onClick={closeMobileMenu}
-                className="p-2 rounded-lg text-slate-300 hover:bg-white/10"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <nav className="flex-1 overflow-y-auto p-3">
-              {renderGroupedNav(closeMobileMenu)}
-              <div className="mt-4 pt-3 border-t border-white/10 space-y-1">
-                <Link
-                  href="/activity"
-                  onClick={closeMobileMenu}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-                >
-                  <Activity className="w-4 h-4" />
-                  <span>سوابق فعالیت کاربر</span>
-                </Link>
-                <Link
-                  href="/teams/roles"
-                  onClick={closeMobileMenu}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>نقش‌ها و دسترسی‌ها</span>
-                </Link>
-                <Link
-                  href="/notifications"
-                  onClick={closeMobileMenu}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-                >
-                  <Bell className="w-4 h-4" />
-                  <span>اعلان‌ها ({toPersianDigits(unreadCount)})</span>
-                </Link>
-                <Link
-                  href="/settings"
-                  onClick={closeMobileMenu}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10"
-                >
-                  <Settings className="w-4 h-4" />
-                  <span>تنظیمات و ظاهر</span>
-                </Link>
-              </div>
-            </nav>
+        <div role="dialog" aria-modal="true" aria-label="منوی اصلی" className="fixed inset-0 z-50 lg:hidden flex">
+          <div ref={mobileDrawerRef} className="jw-mobile-sidebar flex flex-col w-[min(88vw,310px)] h-dvh bg-[#0F2537] text-slate-100 shadow-xl">
+            {sidebar(true)}
           </div>
-          <button
-            type="button"
-            aria-label="بستن پس‌زمینه منو"
-            onClick={closeMobileMenu}
-            className="flex-1 bg-slate-900/50"
-          />
+          <button type="button" tabIndex={-1} aria-label="بستن پس‌زمینه منو" className="flex-1 bg-slate-950/45" onClick={closeMobileMenu} />
         </div>
       )}
-
-      {/* Quick Jump Command Palette (Ctrl+K) */}
-      {quickJumpOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-start justify-center pt-20 px-4"
-          onClick={() => setQuickJumpOpen(false)}
-        >
-          <div
-            data-testid="erp-quick-jump-modal"
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2.5">
-              <Search className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                autoFocus
-                type="text"
-                value={quickQuery}
-                onChange={(e) => setQuickQuery(e.target.value)}
-                placeholder="جستجوی سریع پروژه، ماژول ERP یا فعالیت..."
-                className="flex-1 text-sm text-[#0F2537] placeholder:text-slate-400 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setQuickJumpOpen(false)}
-                className="text-[11px] text-slate-500 border border-slate-200 rounded px-1.5 py-0.5 hover:bg-slate-100"
-              >
-                Esc
-              </button>
-            </div>
-            <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-              {quickResults.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500">نتیجه‌ای یافت نشد</div>
-              ) : (
-                quickResults.map((item) => (
-                  <button
-                    key={`${item.category}-${item.label}-${item.href}`}
-                    type="button"
-                    onClick={() => {
-                      setQuickJumpOpen(false);
-                      setQuickQuery('');
-                      router.push(item.href);
-                    }}
-                    className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-right hover:bg-[#E6F6F3]/60 transition-colors"
-                  >
-                    <span className="text-xs font-semibold text-[#0F2537] truncate">{item.label}</span>
-                    <span className="flex items-center gap-2 text-[11px] text-slate-500 shrink-0">
-                      <span>{item.category}</span>
-                      <CornerDownLeft className="w-3.5 h-3.5 text-slate-400" />
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {picker && state && menu && <NavigationDialog
+        key={typeof picker === 'string' ? picker : picker.href} mode={picker} menu={menu} state={state}
+        choose={setPicker} close={() => setPicker(null)} />}
 
       {/* Main Workspace Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="h-14 lg:h-16 bg-white border-b border-slate-200/90 px-4 lg:px-7 flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 lg:h-16 bg-white border-b border-slate-200/90 px-2 sm:px-4 lg:px-7 flex items-center justify-between gap-1 sm:gap-4 sticky top-0 z-30">
+          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
             <button
               ref={mobileMenuTriggerRef}
               type="button"
@@ -732,16 +354,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <nav aria-label="مسیر صفحه" className="flex items-center gap-1.5 text-xs sm:text-sm text-slate-500 truncate">
               {breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={`${crumb.label}-${idx}`}>
-                  {idx > 0 && <span className="text-slate-300">/</span>}
+                  {idx > 0 && <span className="hidden md:inline text-slate-300">/</span>}
                   {crumb.href && idx < breadcrumbs.length - 1 ? (
                     <Link
                       href={crumb.href}
-                      className="hover:text-[#0E7C7B] transition-colors whitespace-nowrap"
+                      className="hidden md:block max-w-48 truncate hover:text-[#0E7C7B] transition-colors"
                     >
                       {crumb.label}
                     </Link>
                   ) : (
-                    <span className="font-semibold text-[#0F2537] truncate">
+                    <span className={idx === breadcrumbs.length - 1 ? "font-semibold text-[#0F2537] truncate" : "hidden md:inline truncate"}>
                       {crumb.label}
                     </span>
                   )}
@@ -750,26 +372,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+
+            {state && (state.projects.length > 0 || !state.portalProjects?.length) && <button
+              type="button" onClick={() => setPicker('create')} aria-label="ثبت جدید"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0E7C7B] text-white px-2.5 sm:px-4 py-2 text-sm font-bold hover:bg-[#0A6261]">
+              <Plus className="size-4" /><span className="hidden sm:inline">ثبت جدید</span>
+            </button>}
+            {pathname!=='/knowledge' && pathname!=='/ask' && <KnowledgeAssistant key={pathname+activeProjectId} pathname={pathname} id={activeProjectId}/>}
             <button
               type="button"
+              aria-label="راهنمای شروع"
               onClick={handleOpenTour}
               data-testid="open-tour-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0E7C7B]/50 hover:text-[#0E7C7B] text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2 py-2 rounded-lg hover:border-[#0E7C7B]/50 hover:text-[#0E7C7B] text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap shrink-0"
             >
               <Compass className="w-3.5 h-3.5 text-[#0E7C7B]" />
-              <span className="hidden sm:inline">راهنمای شروع</span>
+              <span className="hidden xl:inline">راهنمای شروع</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setQuickJumpOpen(true)}
+              aria-label="جست‌وجو"
+              onClick={() => setPicker('search')}
               data-testid="erp-quick-jump-trigger"
-              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 p-2 sm:px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors whitespace-nowrap shrink-0"
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
-              <span>جستجوی سریع</span>
-              <kbd className="text-[10px] font-mono bg-white border border-slate-200 rounded px-1 py-0.5 text-slate-500" dir="ltr">
+              <span className="hidden lg:inline">جست‌وجو</span>
+              <kbd className="hidden xl:inline text-[10px] font-mono bg-white border border-slate-200 rounded px-1 py-0.5 text-slate-500" dir="ltr">
                 Ctrl+K
               </kbd>
             </button>
@@ -788,14 +419,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
 
             {state?.currentUser && (
-              <div className="relative">
+              <div ref={accountRef} className="relative">
                 <button
                   type="button"
                   aria-label="منوی حساب کاربری"
                   data-testid="account-menu-btn"
                   aria-expanded={accountMenuOpen}
                   onClick={() => setAccountMenuOpen((v) => !v)}
-                  className="flex items-center gap-2.5 py-1.5 px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors"
+                  className="flex items-center gap-1 sm:gap-2.5 p-1 sm:px-2 rounded-lg hover:bg-slate-50 transition-colors"
                 >
                   <div
                     className="w-8 h-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
@@ -803,7 +434,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   >
                     {state.currentUser.avatarInitials}
                   </div>
-                  <div className="hidden sm:block text-right leading-tight">
+                  <div className="hidden md:block max-w-36 truncate text-right leading-tight">
                     <div className="text-xs font-semibold text-[#0F2537] whitespace-nowrap">
                       {state.currentUser.fullName}
                     </div>
@@ -874,6 +505,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Step-by-Step Project Setup Tour (with Skip) — only for authenticated users */}
         {state && (
           <ProjectSetupTour
+            projects={state.projects}
             activeProjectId={activeProjectId}
             open={tourOpen}
             onOpen={handleOpenTour}
@@ -882,7 +514,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto">
           {loading && !state ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-8 w-56 bg-slate-200 rounded-lg" />
@@ -906,7 +538,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           ) : (
-            children
+            <React.Fragment key={pathname === '/teams/users' ? params.get('userId') : needsProject || pathname === '/approvals' ? activeProjectId : undefined}>{children}</React.Fragment>
           )}
         </main>
       </div>

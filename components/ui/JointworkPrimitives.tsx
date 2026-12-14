@@ -118,43 +118,48 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
+    <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
       <div className="min-w-0">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="text-xl sm:text-2xl font-bold text-[#0F2537] tracking-tight">{title}</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#0F2537] break-words">{title}</h1>
           {badge}
         </div>
         {subtitle && <p className="text-xs sm:text-sm text-slate-500 mt-1">{subtitle}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>}
+      {actions && <div className="flex min-w-0 max-w-full items-center gap-2 flex-wrap">{actions}</div>}
     </div>
   );
 }
 
 export function ProjectSubNav({ projectId }: { projectId: string }) {
-  const pathname = usePathname() || '';
+  const pathname = usePathname();
   const { can } = useJointwork();
-  const [open, setOpen] = React.useState<number | null>(null);
   const base = '/projects/' + projectId;
-  const groups: [string, [string, string, boolean?][]][] = [
-    ['امروز', [['خانهٔ من','/?projectId=' + projectId], ['کارتابل','/workspace'], ['بررسی و تأیید','/approvals?projectId=' + projectId], ['اعلان‌ها','/notifications']]],
-    ['پروژه', [['نمای کلی',base],['تیم و اعضا',base+'/team'],['چارت سازمانی',base+'/organization'],['جدول مسئولیت',base+'/team/responsibilities',can(projectId,'approve_changes')]]],
-    ['ثبت', [['گزارش','/reports/new?projectId='+projectId], ['جلسه یا صوت',base+'/meetings/record',can(projectId,'access_meetings')],['درخواست تغییر',base+'/decisions/new'], ['کار جدید',base+'/tasks/new',can(projectId,'assign_tasks')],['چت','/chat']]],
-    ['برنامه و اجرا', [['کارها و فازها',base+'/tasks'],['نمودار گانت',base+'/gantt'],['خرید و مصالح',base+'/procurement',can(projectId,'manage_procurement') || can(projectId,'verify_invoices')],['علت تأخیر','/delay',can(projectId,'view_activity_logs')]]],
-    ['پرونده‌ها', [['تصمیم‌ها و تغییرات',base+'/decisions'],['جلسات',base+'/meetings',can(projectId,'access_meetings')],['گزارش‌ها',base+'/reports'],['فایل‌ها و اسناد',base+'/files'],['نمایشگر BIM',base+'/bim'],['تاریخچه',base+'/audit',can(projectId,'view_activity_logs') || can(projectId,'manage_roles') || can(projectId,'approve_changes')]]],
-  ];
-  const active = groups.findIndex(([,links]) => links.some(([,url]) => url === pathname));
-  return <nav aria-label="بخش‌های پروژه" className="mb-4 rounded-xl border border-slate-200 bg-white p-1">
-    <div className="grid grid-cols-[1fr_1fr_.8fr_1.6fr_1.35fr] sm:grid-cols-5">
-      {groups.map(([label], i) => <button key={label} type="button" aria-expanded={open === i}
-        onClick={() => setOpen(open === i ? null : i)}
-        className={`min-h-11 rounded-lg px-0.5 text-[11px] font-bold sm:text-sm ${open === i ? 'bg-teal-800 text-white' : active === i ? 'bg-teal-50 text-teal-900' : 'text-slate-700 hover:bg-slate-100'}`}>{label}</button>)}
-    </div>
-    {open !== null && <div className="mt-1 flex flex-wrap gap-1 border-t p-1">
-      {groups[open][1].filter(([, ,visible]) => visible !== false).map(([name,href]) =>
-        <Link key={href} href={href} onClick={() => setOpen(null)} aria-current={pathname === href ? 'page' : undefined}
-          className="rounded-lg px-3 py-3 text-xs text-teal-900 hover:bg-teal-50 aria-[current=page]:bg-teal-50">{name}</Link>)}
-    </div>}
+  const section = pathname.slice(base.length).split('/')[1];
+  type Tab = [string, string, boolean?];
+  const schedule: Tab[] = [['کارها و فازها', '/tasks'], ['گانت', '/gantt'], ['تأخیرها', '/delay?projectId=' + projectId, can(projectId, 'view_activity_logs')]];
+  const team: Tab[] = [['اعضای پروژه', '/team'], ['چارت سازمانی', '/organization'],
+    ['مسئولیت‌ها', '/team/responsibilities', can(projectId, 'approve_changes')]];
+  const records: Tab[] = [['گزارش‌ها', '/reports'], ['جلسات', '/meetings', can(projectId, 'access_meetings')],
+    ['تصمیم‌ها و تغییرات', '/decisions']];
+  const files: Tab[] = [['فایل‌ها', '/files'], ['شواهد اسناد', '/files/evidence', can(projectId, 'manage_files')],
+    ['مدل BIM', '/bim']];
+  const groups: Record<string, Tab[]> = {
+    team, organization: team, tasks: schedule, gantt: schedule, files, bim: files,
+    reports: records, meetings: records, decisions: records,
+  };
+  const links = pathname === '/delay' ? schedule : groups[section];
+  if (!links) return null;
+  const active = pathname.endsWith('/delay') ? '/delay' : pathname === base + '/team/responsibilities'
+    ? '/team/responsibilities' : pathname === base + '/files/evidence' ? '/files/evidence' : '/' + section;
+  return <nav aria-label="بخش‌های مرتبط" className="mb-4 flex flex-wrap gap-x-4 border-b border-slate-200 sm:gap-x-6">
+    {links.filter(([, ,visible]) => visible !== false).map(([label, path]) => (
+      <Link key={path} href={path.startsWith('/delay?') ? path : base + path}
+        aria-current={path.split('?')[0] === active ? 'page' : undefined}
+        className="border-b-2 border-transparent py-2.5 text-sm font-medium text-slate-600 hover:text-[#0E7C7B] aria-[current=page]:border-[#0E7C7B] aria-[current=page]:font-bold aria-[current=page]:text-[#0E7C7B]">
+        {label}
+      </Link>
+    ))}
   </nav>;
 }
 

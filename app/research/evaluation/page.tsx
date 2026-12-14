@@ -1,6 +1,6 @@
 'use client';
 
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner, PageHeader } from '@/components/ui/JointworkPrimitives';
@@ -77,7 +77,8 @@ function LabelForm({ scenario, initial, busy, onSave, label }: {
 export default function EvaluationPage() {
   const { state, getUser } = useJointwork();
   const search = useSearchParams();
-  const [pick, setPick] = useState(search.get('projectId') || '');
+  const router = useRouter();
+  const pick = search.get('projectId');
   const [day, setDay] = useState('');
   const [documents, setDocuments] = useState<{ pageId: string; citation: string; text: string }[]>([]);
   const projectId = pick || state?.projects[0]?.id || '';
@@ -104,7 +105,7 @@ export default function EvaluationPage() {
   return <div className="space-y-4">
     <PageHeader title="ارزیابی دستیار تصمیم و تغییرات" subtitle="پاسخ مرجع مستقل، اجرای همسان مدل و مقایسهٔ زمان و اصلاحات کاربران" />
     <label className="block max-w-lg text-sm">پروژه<select className={inputClass} value={projectId} onChange={(e) => {
-      setPick(e.target.value); setDay(''); setDocuments([]); setPageId('');
+      router.replace('/research/evaluation?projectId=' + e.target.value); setDay(''); setDocuments([]); setPageId('');
     }}>
       {state.projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
     </select></label>

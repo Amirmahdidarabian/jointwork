@@ -37,6 +37,8 @@
 }
 
 @theme inline {
+  --text-xs: 0.84rem;
+  --text-sm: 0.96rem;
   --font-sans: "B Nazanin", "Sultan K Medium", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
   --font-display: "Sultan K Medium", "B Nazanin", "Vazirmatn", Tahoma, "Segoe UI", sans-serif;
 }
@@ -70,6 +72,20 @@
   textarea,
   button {
     font-family: inherit;
+  }
+
+  button:enabled, summary, select:enabled {
+    cursor: pointer;
+  }
+
+  :where(a, button, summary, select):focus-visible {
+    outline: 2px solid #14b8a6;
+    outline-offset: 2px;
+  }
+
+  nav[aria-label="ناوبری"] {
+    scrollbar-width: thin;
+    scrollbar-color: #567283 transparent;
   }
 
   select {

@@ -38,8 +38,8 @@ function ApprovalsInboxContent() {
   const { state, getUser, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
   const projectFilter = urlProjectId || 'all';
-  const [tab, setTab] = useState<'decisions' | 'reports'>(
-    initialReportId && !initialDecisionId ? 'reports' : 'decisions'
+  const [selectedTab, setTab] = useState<'decisions' | 'reports' | null>(
+    initialDecisionId ? 'decisions' : initialReportId ? 'reports' : null
   );
   const [selectedDecisionId, setSelectedDecisionId] = useState(initialDecisionId);
   const [selectedReportId, setSelectedReportId] = useState(initialReportId);
@@ -73,6 +73,7 @@ function ApprovalsInboxContent() {
   if (!state) return null;
 
   const queue = reviewQueue(state, projectFilter);
+  const tab = selectedTab ?? (!queue.decisions.length && (queue.reports.length || (!decisions.length && reports.length)) ? 'reports' : 'decisions');
   const current = tab === 'decisions' ? activeDecision : activeReport;
   const key = [state.currentUser.id, current?.projectId, tab, current?.id].join(':');
   const reasonText = reasons[key] || '';
@@ -213,7 +214,6 @@ function ApprovalsInboxContent() {
             ? `کارتابل بررسی و تأیید · ${filteredProjectObj.title}`
             : 'کارتابل بررسی و تأیید'
         }
-        subtitle="بررسی مرحله‌بندی‌شده درخواست‌های تغییر و گزارش‌ها با پیش‌نمایش اثر قطعی روی گانت و برآورد هزینه"
         actions={
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400" />
@@ -247,11 +247,11 @@ function ApprovalsInboxContent() {
           تأیید تحویل · {t.title} · {getUser(t.assigneeId)?.fullName}</Link>)}
         {queue.decisions.map(d => <button className="block w-full border-t py-3 text-right text-sm text-teal-800" key={d.id} onClick={() => {setTab('decisions');setSelectedDecisionId(d.id);document.getElementById('review-detail')?.scrollIntoView();}}>تصمیم · {d.title}</button>)}
         {queue.reports.map(r => <button className="block w-full border-t py-3 text-right text-sm text-teal-800" key={r.id} onClick={() => {setTab('reports');setSelectedReportId(r.id);document.getElementById('review-detail')?.scrollIntoView();}}>گزارش · {r.title}</button>)}
-        {!queue.count && <p className="text-sm text-slate-600">همهٔ موارد بررسی شده‌اند.</p>}
+        {!queue.count && <p className="text-sm text-slate-600">موردی در انتظار بررسی شما نیست.</p>}
       </section>
-      <div id="review-detail" className="scroll-mt-20" />
-      <ErpProcessStepper
-        title="مراحل ۳ گانه بررسی و تصمیم‌گیری"
+      {tab === 'decisions' && activeDecision && <details>
+        <summary className="cursor-pointer text-sm font-bold text-[#0E7C7B]">مراحل بررسی تصمیم</summary>
+        <ErpProcessStepper
         steps={[
           {
             id: 'receive',
@@ -287,10 +287,11 @@ function ApprovalsInboxContent() {
                 : 'upcoming',
           },
         ]}
-      />
+        />
+      </details>}
 
       {/* Tabs */}
-      <div className="inline-flex p-1 bg-slate-200/70 rounded-xl gap-1">
+      <div id="review-detail" className="scroll-mt-20 inline-flex flex-wrap p-1 bg-slate-200/70 rounded-xl gap-1">
         <button
           type="button"
           onClick={() => setTab('decisions')}
@@ -298,7 +299,7 @@ function ApprovalsInboxContent() {
             tab === 'decisions' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600'
           }`}
         >
-          درخواست‌های تغییر و تصمیم‌ها ({toPersianDigits(queue.decisions.length + queue.cases.length)} در انتظار)
+          تصمیم‌ها ({toPersianDigits(decisions.length)})
         </button>
         <button
           type="button"
@@ -307,7 +308,7 @@ function ApprovalsInboxContent() {
             tab === 'reports' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600'
           }`}
         >
-          گزارش‌های ارسالی و بازنگری‌شده ({toPersianDigits(queue.reports.length)} در انتظار)
+          گزارش‌ها ({toPersianDigits(reports.length)})
         </button>
       </div>
 
@@ -687,8 +688,9 @@ function ApprovalsInboxContent() {
                     )}
                 </div>
 
-                {/* Live Visual Gantt Preview right inside Approvals */}
-                <GanttTimelineView
+                <details key={activeDecision.id} open={activeDecision.status === 'pending_review' && !!activeDecision.scheduleSpec}>
+                  <summary className="text-sm font-bold text-teal-800 mb-3">برنامهٔ زمانی پروژه و اثر تصمیم</summary>
+                  <GanttTimelineView
                   tasks={activeDecisionTasks}
                   phases={activeDecisionPhases}
                   users={state.users}
@@ -698,13 +700,14 @@ function ApprovalsInboxContent() {
                     activeDecision.status === 'pending_review' ? activeDecision.lastPreview : null
                   }
                   compact
-                />
+                  />
+                </details>
               </div>
             )}
           </div>
         )
       ) : (
-        /* Reports Review Tab */
+        reports.length === 0 ? <EmptyState title="گزارشی برای این بخش ثبت نشده است" /> :
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 h-fit">
             {reports.map((rep) => {

@@ -72,7 +72,6 @@ export default function ProjectsListPage() {
     <div className="space-y-6">
       <PageHeader
         title="فهرست پروژه‌ها"
-        subtitle="جستجو و پایش پروژه‌های قابل دسترس شما همراه با درصد پیشرفت، وضعیت اجرا و دسترسی سریع به گانت، خرید و BIM"
         actions={
           <Link
             href="/projects/new"

@@ -259,7 +259,7 @@ export default function ProjectTeamPage() {
     <div data-testid="project-team-page">
       <PageHeader
         title={`تیم و اعضای پروژه — ${project.title}`}
-        subtitle="اعضای پروژه را از بانک افراد سازمان انتخاب کنید، نقش و تیم تخصصی آن‌ها را تنظیم نمایید یا فرد جدیدی به بانک افراد اضافه کنید."
+        subtitle="اعضای تیم، نقش و ظرفیت هفتگی آن‌ها را مدیریت کنید."
         actions={
           <>
             {canManageMembers && (
@@ -273,22 +273,21 @@ export default function ProjectTeamPage() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-medium hover:bg-[#0A6261]"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>تعریف فرد جدید در بانک افراد</span>
+                <span>افزودن فرد جدید</span>
               </button>
             )}
             <Link
-              href="/teams"
+              href={`/teams?projectId=${projectId}`}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               <Building2 className="w-4 h-4 text-[#0E7C7B]" />
-              <span>بانک کل افراد سازمان</span>
+              <span>بانک افراد</span>
             </Link>
           </>
         }
       />
 
       <ProjectSubNav projectId={projectId} />
-      <Link href={`/projects/${projectId}/team/responsibilities`} className="inline-flex rounded-lg border bg-white px-3 py-2 text-sm text-teal-800">جدول مسئولیت و ارجاع</Link>
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
