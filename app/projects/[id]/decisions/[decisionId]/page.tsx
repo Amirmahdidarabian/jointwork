@@ -62,7 +62,7 @@ export default function ChangeCasePage() {
       <Link className={secondaryClass} href={`/projects/${projectId}/decisions`}>فهرست پرونده‌ها</Link>
     } />
     <ProjectSubNav projectId={projectId} />
-    {error && <div className="sticky top-16 z-20"><ErrorBanner message={error} /></div>}
+    {error && <div className="sticky top-20 z-20"><ErrorBanner message={error} /></div>}
     <nav aria-label="بخش‌های پرونده" className="flex flex-wrap gap-2">
       <a className={secondaryClass} href="#evidence">شواهد</a><a className={secondaryClass} href="#reviews">بررسی تخصصی</a>
       <a className={secondaryClass} href="#schedule">اثر بر برنامه</a><a className={secondaryClass} href="#history">سابقه</a>

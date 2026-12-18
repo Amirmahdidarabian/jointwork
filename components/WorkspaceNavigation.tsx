@@ -24,7 +24,7 @@ export type Destination = {
   count?: number;
   words?: string;
 };
-type Section = { title: string; icon: LucideIcon; items: Destination[] };
+type Section = { title: string; icon: LucideIcon; items: Destination[]; words?: string };
 
 export function navigation(state: JointworkState, id: string, can: Can) {
   const projects = state.projects;
@@ -47,13 +47,11 @@ export function navigation(state: JointworkState, id: string, can: Can) {
   const onlyPortal = !projects.length && portal.length > 0;
   const primary: Destination[] = [
     { label: 'خانه', icon: House, href: '/' + scope, words: 'امروز داشبورد' },
-    { label: 'پرسش مهندسی', icon: Search, href: '/ask' + scope, words: 'جستجو پرسش پاسخ مقررات ملی مباحث ساختمان' },
-    { label: 'کارتابل من', icon: Briefcase, href: '/workspace', words: 'شخصی وظایف' },
+    { label: 'کارتابل من', icon: Briefcase, href: '/workspace', words: 'کارهای من شخصی وظایف' },
   ];
   if (!onlyPortal) primary.push({ label: 'پروژه‌ها', icon: FolderKanban, href: '/projects' });
   if (projects.length) primary.push(
     { label: 'بررسی و تأیید', icon: ClipboardCheck, href: '/approvals' + scope, count: reviewQueue(state, id).count },
-    { label: 'گفت‌وگو', icon: MessageSquare, href: '/chat', words: 'چت پیام' },
   );
   const buying = (pid: string) => can(pid, 'manage_procurement') || can(pid, 'verify_invoices');
   const meetings = (pid: string) => can(pid, 'access_meetings');
@@ -62,7 +60,7 @@ export function navigation(state: JointworkState, id: string, can: Can) {
   const discrepancies = state.procurementDiscrepancies.filter(d =>
     d.status !== 'resolved' && (!id || d.projectId === id) && buying(d.projectId)).length;
   const sections: Section[] = [
-    { title: 'برنامه و اجرا', icon: ChartNoAxesGantt, items: [
+    { title: 'مدیریت پروژه', icon: ChartNoAxesGantt, words: 'برنامه و اجرا برنامه ریزی', items: [
       ...tool('نمای کلی پروژه', LayoutDashboard, '/projects/{id}'),
       ...tool('کارها و فازها', CheckSquare, '/projects/{id}/tasks', { words: 'فعالیت وظیفه تسک' }),
       ...tool('نمودار گانت', ChartNoAxesGantt, '/projects/{id}/gantt', { words: 'زمان بندی' }),
@@ -71,7 +69,7 @@ export function navigation(state: JointworkState, id: string, can: Can) {
         allowed: buying, count: discrepancies, words: 'فاکتور مصالح تدارکات هزینه',
       }),
     ]},
-    { title: 'گزارش‌ها و اسناد', icon: FolderOpen, items: [
+    { title: 'گزارش و اسناد', icon: FolderOpen, words: 'گزارش‌ها و اسناد', items: [
       ...tool('گزارش‌ها', FileText, '/projects/{id}/reports', { global: '/reports' }),
       ...tool('جلسات و صوت', Mic, '/projects/{id}/meetings', { allowed: meetings, words: 'مکالمات ضبط' }),
       ...tool('تصمیم‌ها و تغییرات', GitBranch, '/projects/{id}/decisions', { global: '/decisions', words: 'درخواست پرونده' }),
@@ -79,7 +77,8 @@ export function navigation(state: JointworkState, id: string, can: Can) {
       ...tool('شواهد اسناد', FileCheck2, '/projects/{id}/files/evidence', { allowed: pid => can(pid, 'manage_files') }),
       ...tool('مدل BIM و متره', Cuboid, '/projects/{id}/bim', { words: 'نمایشگر IFC' }),
     ]},
-    { title: 'تیم و دسترسی‌ها', icon: Users, items: [
+    { title: 'تیم و ارتباطات', icon: Users, words: 'تیم و دسترسی‌ها', items: [
+      ...(projects.length ? [{ label: 'گفت‌وگو', icon: MessageSquare, href: '/chat', words: 'چت پیام' }] : []),
       ...tool('اعضای پروژه', Users, '/projects/{id}/team'),
       ...tool('چارت سازمانی', Network, '/projects/{id}/organization'),
       ...tool('جدول مسئولیت‌ها', ClipboardCheck, '/projects/{id}/team/responsibilities', { allowed: approvals }),
@@ -87,7 +86,8 @@ export function navigation(state: JointworkState, id: string, can: Can) {
       { label: 'نقش‌ها و دسترسی‌ها', icon: ShieldCheck, href: '/teams/roles' + scope },
       { label: 'ارزیابی مهارت', icon: Award, href: '/teams/skills' + scope },
     ]},
-    { title: 'ابزارها و سوابق', icon: BookOpen, items: [
+    { title: 'دانش و ابزارها', icon: BookOpen, words: 'ابزارها و سوابق', items: [
+      { label: 'پرسش مهندسی', icon: Search, href: '/ask' + scope, words: 'جستجو پرسش پاسخ مقررات ملی مباحث ساختمان' },
       { label: 'بانک دانش', icon: BookOpen, href: '/knowledge' + scope, words: 'مقررات ملی ساختمان راهنما RAG فرم الگو' },
       { label: 'کتابخانهٔ فهرست‌بها', icon: BookOpen, href: '/rate-library' + scope, words: 'نرخ قیمت' },
       ...tool('ارزیابی پژوهش', FlaskConical, '/research/evaluation?projectId={id}'),
@@ -110,7 +110,7 @@ export function navigation(state: JointworkState, id: string, can: Can) {
     if (onlyPortal) primary.push(...links);
     else sections.unshift({ title: 'پروژه‌های مشترک', icon: Building2, items: links });
   }
-  const visible = sections.filter(group => group.items.length && (!onlyPortal || group.title === 'ابزارها و سوابق'));
+  const visible = sections.filter(group => group.items.length && (!onlyPortal || group.title === 'دانش و ابزارها'));
   const all = [...primary, ...visible.flatMap(g => g.items), ...actions,
     { label: 'گانت شخصی', icon: ChartNoAxesGantt, href: '/workspace/gantt' },
     { label: 'تنظیمات', icon: Settings, href: '/settings' },
@@ -141,6 +141,21 @@ export function WorkspaceNav({ menu, pathname, userId, onNavigate, choose }: {
   const active = activeLink(menu, pathname);
   const section = menu.sections.find(g => g.items.some(i => i.href === active));
   const [expanded, setExpanded] = useState<string | null>(section?.title ?? null);
+  const [query, setQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const term = normalize(query);
+  const searching = term.length > 0;
+  const matches = (item: Destination) => normalize(item.label + ' ' + (item.words ?? '')).includes(term);
+  const primary = menu.primary.filter(matches);
+  const sections = menu.sections.map(group => ({
+    ...group,
+    items: normalize(group.title + ' ' + (group.words ?? '')).includes(term) ? group.items : group.items.filter(matches),
+  })).filter(group => group.items.length > 0);
+  function updateQuery(value: string) {
+    setQuery(value);
+    if (navRef.current) navRef.current.scrollTop = 0;
+  }
   const key = 'jw-favorites-' + userId;
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
@@ -164,50 +179,65 @@ export function WorkspaceNav({ menu, pathname, userId, onNavigate, choose }: {
   }
   function row(item: Destination, pinnable = false, shortcut = false) {
     const Icon = item.icon;
-    const current = active === item.href && (shortcut || !favorites.includes(item.label) || !pinnable);
+    const current = active === item.href && (searching || shortcut || !favorites.includes(item.label) || !pinnable);
     const starred = favorites.includes(item.label);
-    const style = 'flex min-h-10 flex-1 items-center gap-3 text-start px-3 py-2 min-w-0 rounded-lg';
+    const style = 'flex min-h-9 flex-1 items-center gap-2.5 text-start px-2.5 py-1.5 min-w-0 rounded-lg';
     const contents = <>
-      <Icon className={`size-[18px] shrink-0 ${current ? 'text-white' : 'text-slate-400'}`} />
+      <Icon className={`size-4 shrink-0 ${current ? 'text-white' : 'text-slate-400'}`} />
       <span className="truncate">{item.label}</span>
-      {!!item.count && <span className="ms-auto px-1.5 rounded-md bg-white/15 text-xs">{toPersianDigits(item.count)}</span>}
+      {!!item.count && <span className="ms-auto px-1.5 rounded-md bg-white/15 text-[0.72rem]">{toPersianDigits(item.count)}</span>}
     </>;
-    return <div key={item.href} className={`group flex items-center rounded-lg text-sm font-medium ${current ? 'bg-[#0E7C7B] text-white' : 'text-slate-200 hover:bg-white/8'}`}>
+    return <div key={item.href} className={`group flex items-center rounded-lg text-xs ${current ? 'bg-[#0E7C7B] font-semibold text-white' : 'font-normal text-slate-200 hover:bg-white/8'}`}>
       {item.choices ? <button className={style} onClick={() => choose(item)}>{contents}</button>
         : <Link className={style} href={item.href} aria-current={current ? 'page' : undefined} onClick={onNavigate}>{contents}</Link>}
       {pinnable && <button type="button" aria-pressed={starred} aria-label={(starred ? 'حذف از میان‌برها' : 'افزودن به میان‌برها') + '، ' + item.label}
-        className={`p-2.5 rounded-lg hover:bg-white/10 focus-visible:opacity-100 ${starred ? 'text-amber-300' : 'text-slate-400 lg:text-slate-500 group-hover:text-white'}`}
+        className={`shrink-0 p-2 rounded-lg hover:bg-white/10 ${starred ? 'text-amber-300' : 'text-slate-400 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100'}`}
         onClick={() => toggle(item.label)}><Star className="size-4" fill={starred ? 'currentColor' : 'none'} /></button>}
     </div>;
   }
-  return <nav aria-label="ناوبری" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 space-y-3">
-    <div className="space-y-1">{menu.primary.map(item => row(item))}</div>
-    {!!pinned.length && <div className="space-y-1 border-t border-white/10 pt-3">
-      <div className="px-3 text-xs text-slate-400">میان‌برهای من</div>
-      {pinned.map(item => row(item, true, true))}
-    </div>}
-    <div className="border-t border-white/10 pt-3 space-y-1">
-      {menu.sections.map(group => {
-        const open = expanded === group.title;
-        const Icon = group.icon;
-        return <div key={group.title}>
-          <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : group.title)}
-            className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-semibold hover:bg-white/8 ${section === group ? 'text-teal-300' : 'text-slate-200'}`}>
-            <Icon className="size-[18px] shrink-0" />{group.title}
-            <ChevronDown className={`ms-auto size-4 transition-transform ${open ? 'rotate-180' : ''}`} />
-          </button>
-          {open && <div className="ms-2 border-s border-white/15 ps-2 space-y-0.5">
-            {group.items.map(item => row(item, true))}
-          </div>}
-        </div>;
-      })}
+  return <>
+    <div className="px-3 pt-3 pb-1 shrink-0">
+      <div role="search" aria-label="جست‌وجو در منو" className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 focus-within:border-teal-300">
+        <Search className="size-4 shrink-0 text-teal-300" aria-hidden="true" />
+        <input ref={searchInput} type="search" aria-label="جست‌وجو در منو" placeholder="جست‌وجو در منو…"
+          value={query} onChange={e => updateQuery(e.target.value)}
+          className="min-w-0 flex-1 bg-transparent py-2 text-xs text-white outline-none placeholder:text-slate-400 [&::-webkit-search-cancel-button]:hidden" />
+        {query && <button type="button" aria-label="پاک کردن جست‌وجوی منو" className="rounded-md p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+          onClick={() => { updateQuery(''); searchInput.current?.focus(); }}><X className="size-4" aria-hidden="true" /></button>}
+      </div>
     </div>
-  </nav>;
+    <nav ref={navRef} aria-label="ناوبری" className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-2">
+      {!!primary.length && <div className="space-y-0.5">{primary.map(item => row(item))}</div>}
+      {!searching && !!pinned.length && <div className="space-y-0.5 border-t border-white/10 pt-2">
+        <div className="px-2.5 text-[0.75rem] text-slate-400">میان‌برهای من</div>
+        {pinned.map(item => row(item, true, true))}
+      </div>}
+      {!!sections.length && <div className="border-t border-white/10 pt-2 space-y-0.5">
+        {sections.map(group => {
+          const open = searching || expanded === group.title;
+          const Icon = group.icon;
+          return <div key={group.title}>
+            {searching ? <div className="flex items-center gap-2.5 px-2.5 py-1.5 text-[0.75rem] font-medium text-slate-400">
+              <Icon className="size-4 shrink-0" />{group.title}
+            </div> : <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : group.title)}
+              className={`flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs hover:bg-white/8 ${open || section?.title === group.title ? 'bg-white/5 font-semibold text-teal-300' : 'font-medium text-slate-200'}`}>
+              <Icon className="size-4 shrink-0" />{group.title}
+              <ChevronDown className={`ms-auto size-3.5 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+            </button>}
+            {open && <div className="ms-2 border-s border-white/10 ps-2 space-y-0.5">
+              {group.items.map(item => row(item, true))}
+            </div>}
+          </div>;
+        })}
+      </div>}
+      {searching && !primary.length && !sections.length && <p role="status" className="px-3 py-4 text-center text-xs text-slate-300">نتیجه‌ای در منو پیدا نشد.</p>}
+    </nav>
+  </>;
 }
 
 export type Picker = 'search' | 'create' | Destination;
 function normalize(s: string) {
-  return s.toLowerCase().replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\s\u200c\u0654]/g,'');
+  return s.normalize('NFKD').toLowerCase().replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\s\u200c\u064b-\u065f\u0670]/g,'');
 }
 
 export function NavigationDialog({ mode, menu, state, choose, close }: {

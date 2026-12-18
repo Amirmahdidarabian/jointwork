@@ -7,23 +7,38 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   FolderKanban, Bell, Menu, X, ChevronDown, RefreshCw, Boxes,
-  Settings, Search, Compass, LogOut, Plus,
+  Settings, Compass, LogOut, Plus, PanelRightClose, PanelRightOpen,
 } from 'lucide-react';
 import { useJointwork, useJointworkToast } from './JointworkProvider';
 import { AuthScreen } from './AuthScreen';
 import { ProjectSetupTour } from './ProjectSetupTour';
+import { HeaderDateTime } from './HeaderDateTime';
+import { WorkspaceTabs, workspaceTabForRoute } from './WorkspaceTabs';
 import { toPersianDigits } from '@/lib/jalali';
+
+const DEFAULT_SIDEBAR_WIDTH = 288;
+const MIN_SIDEBAR_WIDTH = 264;
+const MAX_SIDEBAR_WIDTH = 420;
+const SIDEBAR_WIDTH_KEY = 'jw-sidebar-width';
+
+function clampSidebarWidth(width: number, max = MAX_SIDEBAR_WIDTH) {
+  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(width, max)));
+}
+
+function saveSidebarWidth(width: number) {
+  try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width)); } catch { /* Session-only when storage is unavailable. */ }
+}
 
 /**
  * Isolated toast renderer so toast state changes never trigger re-renders of AppShell or page content.
  */
-function GlobalToastBanner() {
+function GlobalToastBanner({ desktopMenuOpen = true }: { desktopMenuOpen?: boolean }) {
   const toast = useJointworkToast();
   if (!toast) return null;
   return (
     <div
       role="status"
-      className={`fixed bottom-5 right-5 lg:right-[268px] z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${
+      className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${desktopMenuOpen ? 'lg:right-[calc(var(--jw-sidebar-width,288px)+4px)]' : 'lg:bottom-14'} ${
         toast.tone === 'error'
           ? 'bg-rose-50 border-rose-200 text-rose-800'
           : toast.tone === 'info'
@@ -121,12 +136,73 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const params = useSearchParams();
   const router = useRouter();
   const { state, can, authStatus, loading, error, refresh, logout } = useJointwork();
+  const [desktopMenuOpen, setDesktopMenuOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [sidebarMaxWidth, setSidebarMaxWidth] = useState(MAX_SIDEBAR_WIDTH);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const sidebarDrag = useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null);
+  const visibleSidebarWidth = Math.min(sidebarWidth, sidebarMaxWidth);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [picker, setPicker] = useState<Picker | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const handleOpenTour = useCallback(() => setTourOpen(true), []);
   const handleCloseTour = useCallback(() => setTourOpen(false), []);
+
+  useEffect(() => {
+    function updateMaxWidth() {
+      // Leave room for the workspace and its header on smaller desktop screens.
+      setSidebarMaxWidth(Math.max(DEFAULT_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, document.documentElement.clientWidth - 700)));
+    }
+    updateMaxWidth();
+    window.addEventListener('resize', updateMaxWidth);
+    try {
+      const saved = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+      if (saved !== null && Number.isFinite(Number(saved))) setSidebarWidth(clampSidebarWidth(Number(saved)));
+    } catch { /* Use the default width when storage is unavailable. */ }
+    return () => window.removeEventListener('resize', updateMaxWidth);
+  }, []);
+
+  function startSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sidebarDrag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: visibleSidebarWidth, width: visibleSidebarWidth };
+    setSidebarResizing(true);
+  }
+
+  function moveSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = sidebarDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const width = clampSidebarWidth(drag.startWidth + drag.startX - event.clientX, sidebarMaxWidth);
+    if (width === drag.width) return;
+    drag.width = width;
+    setSidebarWidth(width);
+  }
+
+  function finishSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = sidebarDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    sidebarDrag.current = null;
+    setSidebarResizing(false);
+    if (drag.width !== drag.startWidth) saveSidebarWidth(drag.width);
+  }
+
+  function resizeSidebarWithKeyboard(event: React.KeyboardEvent<HTMLDivElement>) {
+    let width: number;
+    switch (event.key) {
+      case 'ArrowLeft': width = visibleSidebarWidth + 16; break;
+      case 'ArrowRight': width = visibleSidebarWidth - 16; break;
+      case 'Home': width = MIN_SIDEBAR_WIDTH; break;
+      case 'End': width = sidebarMaxWidth; break;
+      default: return;
+    }
+    event.preventDefault();
+    width = clampSidebarWidth(width, sidebarMaxWidth);
+    setSidebarWidth(width);
+    saveSidebarWidth(width);
+  }
 
   const accountRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -145,6 +221,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
   const mobileCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const wasMobileMenuOpenRef = useRef(false);
+  const desktopMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDesktopMenuFocus = useRef(false);
+
+  function toggleDesktopMenu() {
+    restoreDesktopMenuFocus.current = true;
+    setDesktopMenuOpen(open => !open);
+  }
+
+  useEffect(() => {
+    if (restoreDesktopMenuFocus.current) {
+      desktopMenuButtonRef.current?.focus();
+      restoreDesktopMenuFocus.current = false;
+    }
+  }, [desktopMenuOpen]);
 
   const closeMobileMenu = useCallback(() => {
     setMobileMenuOpen(false);
@@ -257,37 +347,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const sidebar = (mobile: boolean) => {
-    if (!state || !menu) return null;
-    const projectList = [...state.projects, ...(state.portalProjects ?? [])];
     return <>
-      <div className="flex items-center px-5 h-16 border-b border-white/10 gap-3 shrink-0">
-        <Link href="/" onClick={closeMobileMenu} className="inline-flex items-center gap-2.5">
-          <Boxes className="size-7 text-teal-300" />
-          <span dir="ltr" className="font-sans text-xl font-bold tracking-tight text-white">Jointwork</span>
+      <div className="flex items-center px-3 h-12 border-b border-white/10 gap-2 shrink-0">
+        <Link href="/" onClick={closeMobileMenu} className="inline-flex items-center gap-2">
+          <Boxes className="size-6 text-teal-300" />
+          <span dir="ltr" className="font-sans text-lg font-bold tracking-tight text-white">Jointwork</span>
         </Link>
-        {mobile && <button type="button" ref={mobileCloseBtnRef} aria-label="بستن منو" onClick={closeMobileMenu} className="ms-auto p-2 rounded-lg hover:bg-white/10"><X className="size-5" /></button>}
+        {mobile && <button type="button" ref={mobileCloseBtnRef} aria-label="بستن منو" onClick={closeMobileMenu} className="ms-auto flex size-9 items-center justify-center rounded-lg hover:bg-white/10"><X className="size-4" /></button>}
+        {!mobile && desktopMenuOpen && <button type="button" ref={desktopMenuButtonRef}
+          aria-label="بستن منو" title="بستن منو" aria-controls="desktop-sidebar" aria-expanded={true}
+          onClick={toggleDesktopMenu}
+          className="ms-auto inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-200 transition-colors hover:bg-white/10 hover:text-white">
+          <PanelRightClose className="size-4" aria-hidden="true" />
+        </button>}
       </div>
-      {projectList.length > 0 && <div className="px-3 pt-4 pb-1 shrink-0">
-        <div className="relative flex items-center rounded-xl border border-white/15 bg-white/5">
-          <FolderKanban className="absolute right-3 size-4 text-teal-300 pointer-events-none" />
-          <select aria-label="انتخاب پروژه" id={mobile ? 'mobile-project-select' : 'sidebar-project-select'}
-            className="w-full cursor-pointer appearance-none truncate rounded-xl bg-transparent py-2.5 pe-8 ps-10 text-sm font-bold text-white focus:outline-teal-400"
-            value={portalProject?.id || activeProjectId} onChange={e => handleProjectSwitch(e.target.value)}>
-            <option value="" className="bg-white text-slate-800">همهٔ پروژه‌ها</option>
-            {projectList.map(p => <option key={p.id} value={p.id} className="bg-white text-slate-800">{p.title}</option>)}
-          </select>
-          <ChevronDown className="absolute left-2.5 size-4 text-slate-300 pointer-events-none" />
-        </div>
-      </div>}
-      <WorkspaceNav key={state.currentUser.id + pathname + activeProjectId} menu={menu} pathname={pathname}
+      {state && menu && <WorkspaceNav key={state.currentUser.id + pathname + activeProjectId} menu={menu} pathname={pathname}
         userId={state.currentUser.id} onNavigate={closeMobileMenu}
-        choose={item => { closeMobileMenu(); setPicker(item); }} />
-      <div className="p-3 border-t border-white/10 shrink-0">
-        <Link href="/settings" aria-current={pathname === '/settings' ? 'page' : undefined}
-          className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-200 hover:bg-white/10 aria-[current=page]:bg-[#0E7C7B]" onClick={closeMobileMenu}>
-          <Settings className="size-[18px]" />تنظیمات
-        </Link>
-      </div>
+        choose={item => { closeMobileMenu(); setPicker(item); }} />}
     </>;
   };
 
@@ -316,12 +392,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return (
-    <div className="jw-shell-root min-h-screen flex bg-[#F2F6F8] text-[#0F2537]">
+  const showAssistant = pathname !== '/knowledge' && pathname !== '/ask';
+  const projectList = [...(state?.projects ?? []), ...(state?.portalProjects ?? [])];
+  const selectedProjectId = portalProject?.id || activeProjectId;
+  const currentTab = workspaceTabForRoute({
+    pathname,
+    query: params.toString(),
+    label: menu?.all.find(item => item.href.split('?')[0] === pathname)?.label || breadcrumbs.at(-1)?.label || 'صفحه',
+    projectTitle: projectList.find(project => project.id === selectedProjectId)?.title,
+    state,
+  });
 
-      <aside aria-label="منوی اصلی" data-testid="erp-sidebar"
-        className="hidden lg:flex flex-col w-[264px] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh">
+  return (
+    <div className={`jw-shell-root min-h-screen flex bg-[#F2F6F8] text-[#0F2537] ${sidebarResizing ? 'select-none cursor-col-resize' : ''}`}
+      style={{ '--jw-sidebar-width': `${visibleSidebarWidth}px` } as React.CSSProperties}>
+
+      <aside id="desktop-sidebar" aria-label="منوی اصلی" data-testid="erp-sidebar"
+        className={`hidden ${desktopMenuOpen ? 'lg:flex' : ''} flex-col w-[var(--jw-sidebar-width)] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh pb-12`}>
         {sidebar(false)}
+        <div role="separator" tabIndex={0} aria-label="تغییر عرض منو" aria-orientation="vertical" aria-controls="desktop-sidebar"
+          aria-valuemin={MIN_SIDEBAR_WIDTH} aria-valuemax={sidebarMaxWidth} aria-valuenow={visibleSidebarWidth}
+          aria-valuetext={`${toPersianDigits(visibleSidebarWidth)} پیکسل`} title="برای تغییر عرض منو بکشید"
+          onPointerDown={startSidebarResize} onPointerMove={moveSidebarResize}
+          onPointerUp={event => { moveSidebarResize(event); finishSidebarResize(event); }}
+          onPointerCancel={finishSidebarResize} onLostPointerCapture={finishSidebarResize}
+          onKeyDown={resizeSidebarWithKeyboard}
+          className="group absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none select-none focus-visible:outline-none">
+          <span aria-hidden="true" className={`pointer-events-none absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 transition-colors ${sidebarResizing ? 'bg-teal-300' : 'bg-transparent group-hover:bg-teal-300/70 group-focus-visible:bg-teal-300/70'}`} />
+          <span aria-hidden="true" className="pointer-events-none absolute top-1/2 left-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-400/70 group-hover:bg-teal-300 group-focus-visible:bg-teal-300" />
+        </div>
       </aside>
       {mobileMenuOpen && (
         <div role="dialog" aria-modal="true" aria-label="منوی اصلی" className="fixed inset-0 z-50 lg:hidden flex">
@@ -337,33 +436,56 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Workspace Area */}
       <div className="flex-1 min-w-0 flex flex-col">
+        <div className="sticky top-0 z-30 shrink-0">
         {/* Top Bar */}
-        <header className="h-14 lg:h-16 bg-white border-b border-slate-200/90 px-2 sm:px-4 lg:px-7 flex items-center justify-between gap-1 sm:gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
+        <header className="h-12 shrink-0 bg-white px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1 sm:gap-3">
+          <div className="flex flex-1 items-center gap-1 sm:gap-2.5 min-w-0">
+            {!desktopMenuOpen && <button type="button" ref={desktopMenuButtonRef}
+              aria-label="باز کردن منو"
+              title="باز کردن منو"
+              aria-controls="desktop-sidebar"
+              aria-expanded={false}
+              onClick={toggleDesktopMenu}
+              className="hidden lg:inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-[#0E7C7B]"
+            >
+              <PanelRightOpen className="size-4" aria-hidden="true" />
+            </button>}
             <button
               ref={mobileMenuTriggerRef}
               type="button"
               aria-label="باز کردن منو"
               aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="size-4" aria-hidden="true" />
             </button>
 
-            <nav aria-label="مسیر صفحه" className="flex items-center gap-1.5 text-xs sm:text-sm text-slate-500 truncate">
+            {!!projectList.length && <div className="relative flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50">
+              <FolderKanban className="pointer-events-none absolute right-1/2 size-3.5 translate-x-1/2 text-[#0E7C7B] sm:right-2 sm:translate-x-0" aria-hidden="true" />
+              <select aria-label="انتخاب پروژه" title={projectList.find(p => p.id === selectedProjectId)?.title || 'همهٔ پروژه‌ها'}
+                className="h-8 min-h-0 w-8 cursor-pointer appearance-none truncate rounded-lg bg-transparent py-0 text-xs font-semibold text-transparent sm:w-32 sm:ps-7 sm:pe-5 sm:text-slate-700"
+                value={selectedProjectId} onChange={e => handleProjectSwitch(e.target.value)}>
+                <option value="" className="bg-white text-slate-800">همهٔ پروژه‌ها</option>
+                {projectList.map(p => <option key={p.id} value={p.id} className="bg-white text-slate-800">{p.title}</option>)}
+              </select>
+              <ChevronDown className="pointer-events-none absolute left-1.5 hidden size-3 text-slate-400 sm:block" aria-hidden="true" />
+            </div>}
+
+            <nav aria-label="مسیر صفحه" className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-slate-500">
               {breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={`${crumb.label}-${idx}`}>
-                  {idx > 0 && <span className="hidden md:inline text-slate-300">/</span>}
+                  {idx > 0 && <span className="hidden shrink-0 md:inline text-slate-300">/</span>}
                   {crumb.href && idx < breadcrumbs.length - 1 ? (
                     <Link
                       href={crumb.href}
-                      className="hidden md:block max-w-48 truncate hover:text-[#0E7C7B] transition-colors"
+                      title={crumb.label}
+                      className="hidden min-w-0 md:block max-w-32 truncate hover:text-[#0E7C7B] transition-colors"
                     >
                       {crumb.label}
                     </Link>
                   ) : (
-                    <span className={idx === breadcrumbs.length - 1 ? "font-semibold text-[#0F2537] truncate" : "hidden md:inline truncate"}>
+                    <span title={crumb.label} className={idx === breadcrumbs.length - 1 ? "min-w-0 font-semibold text-[#0F2537] truncate" : "hidden md:inline min-w-0 max-w-32 truncate"}>
                       {crumb.label}
                     </span>
                   )}
@@ -372,73 +494,62 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+          <HeaderDateTime />
+
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
 
             {state && (state.projects.length > 0 || !state.portalProjects?.length) && <button
-              type="button" onClick={() => setPicker('create')} aria-label="ثبت جدید"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0E7C7B] text-white px-2.5 sm:px-4 py-2 text-sm font-bold hover:bg-[#0A6261]">
-              <Plus className="size-4" /><span className="hidden sm:inline">ثبت جدید</span>
+              type="button" onClick={() => setPicker('create')} aria-label="ثبت جدید" title="ثبت جدید"
+              className="me-0.5 sm:me-1.5 inline-flex h-9 lg:h-8 items-center justify-center gap-1 rounded-lg bg-[#0E7C7B] text-white px-2.5 sm:px-3 text-xs font-bold hover:bg-[#0A6261]">
+              <Plus className="size-4" aria-hidden="true" /><span className="hidden sm:inline">ثبت جدید</span>
             </button>}
-            {pathname!=='/knowledge' && pathname!=='/ask' && <KnowledgeAssistant key={pathname+activeProjectId} pathname={pathname} id={activeProjectId}/>}
             <button
               type="button"
               aria-label="راهنمای شروع"
+              title="راهنمای شروع"
               onClick={handleOpenTour}
               data-testid="open-tour-btn"
-              className="inline-flex items-center gap-1.5 px-2 py-2 rounded-lg hover:border-[#0E7C7B]/50 hover:text-[#0E7C7B] text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex size-9 lg:size-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-50 hover:text-[#0E7C7B]"
             >
-              <Compass className="w-3.5 h-3.5 text-[#0E7C7B]" />
-              <span className="hidden xl:inline">راهنمای شروع</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label="جست‌وجو"
-              onClick={() => setPicker('search')}
-              data-testid="erp-quick-jump-trigger"
-              className="inline-flex items-center gap-2 p-2 sm:px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Search className="w-3.5 h-3.5 text-slate-400" />
-              <span className="hidden lg:inline">جست‌وجو</span>
-              <kbd className="hidden xl:inline text-[10px] font-mono bg-white border border-slate-200 rounded px-1 py-0.5 text-slate-500" dir="ltr">
-                Ctrl+K
-              </kbd>
+              <Compass className="size-4" aria-hidden="true" />
             </button>
 
             <Link
               href="/notifications"
               aria-label={`اعلان‌ها (${toPersianDigits(unreadCount)} خوانده‌نشده)`}
-              className="relative p-2 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-[#0F2537] transition-colors"
+              title="اعلان‌ها"
+              className="relative inline-flex size-9 lg:size-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-50 hover:text-[#0F2537] transition-colors"
             >
-              <Bell className="w-5 h-5" />
+              <Bell className="size-4" aria-hidden="true" />
               {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -left-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <span className="absolute top-0 left-0 min-w-[15px] h-[15px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
                   {toPersianDigits(unreadCount)}
                 </span>
               )}
             </Link>
 
             {state?.currentUser && (
-              <div ref={accountRef} className="relative">
+              <div ref={accountRef} className="relative ms-0.5 border-s border-slate-200 ps-1 sm:ms-1 sm:ps-2">
                 <button
                   type="button"
                   aria-label="منوی حساب کاربری"
+                  title="منوی حساب کاربری"
                   data-testid="account-menu-btn"
                   aria-expanded={accountMenuOpen}
                   onClick={() => setAccountMenuOpen((v) => !v)}
-                  className="flex items-center gap-1 sm:gap-2.5 p-1 sm:px-2 rounded-lg hover:bg-slate-50 transition-colors"
+                  className="flex h-9 lg:h-8 items-center gap-1 sm:gap-1.5 px-1 rounded-lg hover:bg-slate-50 transition-colors"
                 >
                   <div
-                    className="w-8 h-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
+                    className="size-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0"
                     style={{ backgroundColor: state.currentUser.avatarColor }}
                   >
                     {state.currentUser.avatarInitials}
                   </div>
-                  <div className="hidden md:block max-w-36 truncate text-right leading-tight">
-                    <div className="text-xs font-semibold text-[#0F2537] whitespace-nowrap">
+                  <div className="hidden md:block max-w-32 min-w-0 text-right leading-tight">
+                    <div className="text-xs font-semibold text-[#0F2537] truncate" title={state.currentUser.fullName}>
                       {state.currentUser.fullName}
                     </div>
-                    <div className="text-[11px] text-slate-500 whitespace-nowrap">
+                    <div className="text-[10px] text-slate-500 truncate">
                       {state.currentUser.username ? (
                         <span dir="ltr" className="inline-block">
                           @{state.currentUser.username}
@@ -448,11 +559,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       )}
                     </div>
                   </div>
-                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                  <ChevronDown className={`size-3.5 shrink-0 text-slate-400 transition-transform ${accountMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
 
                 {accountMenuOpen && (
-                  <div className="absolute left-0 mt-2 w-64 bg-white rounded-xl border border-slate-200 shadow-lg p-2 z-50">
+                  <div className="absolute left-0 mt-1.5 w-64 bg-white rounded-xl border border-slate-200 shadow-lg p-2 z-50">
                     <div className="px-2.5 py-2 border-b border-slate-100">
                       <div className="text-xs font-bold text-[#0F2537]">
                         {state.currentUser.fullName}
@@ -498,9 +609,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
         </header>
+        <WorkspaceTabs key={state?.currentUser.id ?? 'loading'} current={currentTab} userId={state?.currentUser.id} />
+        </div>
 
         {/* Isolated Global Toast */}
-        <GlobalToastBanner />
+        <GlobalToastBanner desktopMenuOpen={desktopMenuOpen} />
 
         {/* Step-by-Step Project Setup Tour (with Skip) — only for authenticated users */}
         {state && (
@@ -514,7 +627,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto">
+        <main className={`flex-1 min-w-0 p-3.5 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto max-lg:pb-16 ${desktopMenuOpen ? '' : 'lg:pb-16'}`}>
           {loading && !state ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-8 w-56 bg-slate-200 rounded-lg" />
@@ -541,6 +654,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <React.Fragment key={pathname === '/teams/users' ? params.get('userId') : needsProject || pathname === '/approvals' ? activeProjectId : undefined}>{children}</React.Fragment>
           )}
         </main>
+      </div>
+      <div className="fixed bottom-0 right-3 sm:right-4 z-40 flex items-end gap-2">
+        {showAssistant && <KnowledgeAssistant key={pathname + activeProjectId} pathname={pathname} id={activeProjectId}/>}
+        <Link href="/settings" aria-label="تنظیمات" title="تنظیمات"
+          aria-current={pathname === '/settings' ? 'page' : undefined}
+          className="jw-bottom-action">
+          <Settings size={23} aria-hidden="true" />
+        </Link>
       </div>
     </div>
   );
