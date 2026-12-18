@@ -1,6 +1,6 @@
 'use client';
 import { useRef, useState } from 'react';
-import { MessageCircle, X, ArrowUpLeft } from 'lucide-react';
+import { Sparkles, X, ArrowUpLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useJointwork } from './JointworkProvider';
 import { areas, areaForPath, collections } from '@/lib/knowledgeRoutes';
@@ -47,10 +47,10 @@ export function KnowledgeAssistant({pathname,id}:{pathname:string;id:string}){
   const picked=result?.items.filter(h=>result.selectedIds?.includes(h.id))||[];
   const items=picked.length?picked:result?.items.slice(0,4)||[];
   return <>
-    <button type="button" aria-label="دستیار این صفحه" title="دستیار این صفحه" aria-haspopup="dialog"
+    <button type="button" aria-label="دستیار هوش مصنوعی این صفحه" title="دستیار هوش مصنوعی" aria-haspopup="dialog"
       className="jw-bottom-action"
       onClick={()=>{modal.current?.showModal();query.current?.focus();}}>
-      <MessageCircle size={23} aria-hidden="true"/>
+      <Sparkles size={23} aria-hidden="true"/>
     </button>
     <dialog className="m-auto w-[min(94vw,640px)] max-h-[88dvh] rounded-2xl bg-white text-slate-800 shadow-xl backdrop:bg-slate-900/40 p-0"
       ref={modal} aria-labelledby="knowledge-assistant-title" onClose={reset}>

@@ -6,13 +6,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
-  FolderKanban, Bell, Menu, X, ChevronDown, RefreshCw, Boxes,
+  FolderKanban, Menu, X, ChevronDown, RefreshCw, Boxes,
   Settings, Compass, LogOut, Plus, PanelRightClose, PanelRightOpen,
 } from 'lucide-react';
 import { useJointwork, useJointworkToast } from './JointworkProvider';
 import { AuthScreen } from './AuthScreen';
 import { ProjectSetupTour } from './ProjectSetupTour';
 import { HeaderDateTime } from './HeaderDateTime';
+import { HeaderNotifications } from './HeaderNotifications';
 import { WorkspaceTabs, workspaceTabForRoute } from './WorkspaceTabs';
 import { toPersianDigits } from '@/lib/jalali';
 
@@ -296,11 +297,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => drawer.removeEventListener('keydown', onKeyDown);
   }, [mobileMenuOpen]);
 
-  const unreadCount = useMemo(
-    () => state?.notifications.filter((n) => !n.read).length ?? 0,
-    [state]
-  );
-
 
   const reportId = pathname.startsWith('/reports/') ? pathname.split('/')[2] : '';
   const routeId = pathname.match(/^\/projects\/([^/]+)/)?.[1] ||
@@ -408,7 +404,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       style={{ '--jw-sidebar-width': `${visibleSidebarWidth}px` } as React.CSSProperties}>
 
       <aside id="desktop-sidebar" aria-label="منوی اصلی" data-testid="erp-sidebar"
-        className={`hidden ${desktopMenuOpen ? 'lg:flex' : ''} flex-col w-[var(--jw-sidebar-width)] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh pb-12`}>
+        className={`hidden ${desktopMenuOpen ? 'lg:flex' : ''} flex-col w-[var(--jw-sidebar-width)] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh pb-14`}>
         {sidebar(false)}
         <div role="separator" tabIndex={0} aria-label="تغییر عرض منو" aria-orientation="vertical" aria-controls="desktop-sidebar"
           aria-valuemin={MIN_SIDEBAR_WIDTH} aria-valuemax={sidebarMaxWidth} aria-valuenow={visibleSidebarWidth}
@@ -461,15 +457,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="size-4" aria-hidden="true" />
             </button>
 
-            {!!projectList.length && <div className="relative flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50">
-              <FolderKanban className="pointer-events-none absolute right-1/2 size-3.5 translate-x-1/2 text-[#0E7C7B] sm:right-2 sm:translate-x-0" aria-hidden="true" />
+            {!!projectList.length && <div className="group relative flex h-8 shrink-0 items-center rounded-md border border-slate-200 bg-white transition-colors hover:border-slate-300 hover:bg-slate-50 focus-within:border-[#0E7C7B]">
+              <FolderKanban className="pointer-events-none absolute right-1/2 size-3.5 translate-x-1/2 text-slate-500 group-focus-within:text-[#0E7C7B] sm:right-2 sm:translate-x-0" aria-hidden="true" />
               <select aria-label="انتخاب پروژه" title={projectList.find(p => p.id === selectedProjectId)?.title || 'همهٔ پروژه‌ها'}
-                className="h-8 min-h-0 w-8 cursor-pointer appearance-none truncate rounded-lg bg-transparent py-0 text-xs font-semibold text-transparent sm:w-32 sm:ps-7 sm:pe-5 sm:text-slate-700"
+                className="jw-project-select h-full min-h-0 w-8 cursor-pointer appearance-none truncate rounded-md bg-transparent py-0 text-[0.76rem] font-normal leading-tight text-transparent outline-none focus-visible:outline-none sm:w-[8.5rem] sm:ps-7 sm:pe-5 sm:text-slate-700"
                 value={selectedProjectId} onChange={e => handleProjectSwitch(e.target.value)}>
                 <option value="" className="bg-white text-slate-800">همهٔ پروژه‌ها</option>
                 {projectList.map(p => <option key={p.id} value={p.id} className="bg-white text-slate-800">{p.title}</option>)}
               </select>
-              <ChevronDown className="pointer-events-none absolute left-1.5 hidden size-3 text-slate-400 sm:block" aria-hidden="true" />
+              <ChevronDown className="pointer-events-none absolute left-1.5 hidden size-3 text-slate-500 sm:block" aria-hidden="true" />
             </div>}
 
             <nav aria-label="مسیر صفحه" className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-slate-500">
@@ -514,19 +510,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Compass className="size-4" aria-hidden="true" />
             </button>
 
-            <Link
-              href="/notifications"
-              aria-label={`اعلان‌ها (${toPersianDigits(unreadCount)} خوانده‌نشده)`}
-              title="اعلان‌ها"
-              className="relative inline-flex size-9 lg:size-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-50 hover:text-[#0F2537] transition-colors"
-            >
-              <Bell className="size-4" aria-hidden="true" />
-              {unreadCount > 0 && (
-                <span className="absolute top-0 left-0 min-w-[15px] h-[15px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                  {toPersianDigits(unreadCount)}
-                </span>
-              )}
-            </Link>
+            <HeaderNotifications />
 
             {state?.currentUser && (
               <div ref={accountRef} className="relative ms-0.5 border-s border-slate-200 ps-1 sm:ms-1 sm:ps-2">
