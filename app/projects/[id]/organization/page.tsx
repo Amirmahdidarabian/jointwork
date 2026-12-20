@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { useJointwork } from '@/components/JointworkProvider';
@@ -21,8 +20,7 @@ export default function OrganizationPage() {
   const memberships = state.memberships.filter((item) => item.projectId === projectId);
   return (
     <div className="space-y-5">
-      <PageHeader title="چارت سازمانی پروژه" subtitle={project.title} actions={canManage ?
-        <Link className="rounded-lg bg-teal-800 px-4 py-2 text-sm text-white" href={`/teams/users?projectId=${projectId}`}>افزودن فرد</Link> : undefined} />
+      <PageHeader title="چارت سازمانی پروژه" subtitle={project.title} />
       <ProjectSubNav projectId={projectId} />
       <div className="rounded-2xl bg-[#0F2537] p-5 text-white">
         <p className="text-sm text-teal-200">هماهنگی پروژه</p>
@@ -58,7 +56,10 @@ export default function OrganizationPage() {
           <label className="text-sm">رشتهٔ اصلی<select name="discipline" defaultValue="architecture" className="mt-1 block w-full rounded-lg border p-2">
             <option value="architecture">معماری</option><option value="civil">عمران</option><option value="mep">تأسیسات</option><option value="electrical">برق</option>
           </select></label>
-          <button disabled={busy} className="self-end rounded-lg bg-teal-800 px-4 py-2 text-white disabled:opacity-50">ذخیرهٔ تیم</button>
+          <button type="submit" disabled={busy} style={{ fontFamily: 'Tahoma, "Segoe UI", sans-serif' }}
+            className="self-end min-h-10 rounded-lg bg-[#0E7C7B] px-4 py-2 text-[0.8rem] font-normal text-white hover:bg-[#0A6261] disabled:opacity-50">
+            {busy ? 'در حال ذخیره...' : 'ذخیره تیم'}
+          </button>
         </form>
       </details>}
       {PROJECT_PARTIES.map((party) => (

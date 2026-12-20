@@ -26,6 +26,7 @@ export async function POST(req: NextRequest) {
       | 'invite_user';
     projectId?: string;
     userId?: string;
+    membershipId?: string;
     fullName?: string;
     jobTitle?: string;
     email?: string;
@@ -117,8 +118,30 @@ export async function POST(req: NextRequest) {
     if (!body.fullName?.trim() || !body.jobTitle?.trim()) {
       return NextResponse.json({ error: 'نام کامل و عنوان شغلی الزامی است.' }, { status: 400 });
     }
+    if (body.membershipId !== undefined && (!body.membershipId || typeof body.membershipId !== 'string' || !projectId || !body.userId)) {
+      return NextResponse.json({ error: 'شناسه عضویت پروژه نامعتبر است.' }, { status: 400 });
+    }
     const result = await mutateDatabase((db) => {
+      // Editing an assigned member must never create a new person or recreate a removed membership.
+      if (body.membershipId) {
+        const membership = db.memberships.find(m =>
+          m.id === body.membershipId && m.projectId === projectId && m.userId === body.userId
+        );
+        if (!membership) return { error: 'این عضویت دیگر در پروژه وجود ندارد.', status: 409 };
+        if (!hasProjectPermission(db, access.user.id, projectId, 'manage_members')) return null;
+        if (body.projectRole) {
+          const team = db.teams.find(t => t.projectId === projectId && t.id === (body.teamId || membership.teamId));
+          if ((body.teamId && !team) || !rolesForParty(getTeamParty(team)).includes(body.projectRole) || (isPortalRole(body.projectRole) && !team)) {
+            return { error: 'نقش با تیم انتخاب‌شده سازگار نیست.', status: 400 };
+          }
+          if (membership.projectRole !== body.projectRole && (membership.projectRole === 'project_manager' || body.projectRole === 'project_manager') &&
+            !hasProjectPermission(db, access.user.id, projectId, 'manage_roles')) {
+            return { error: 'تغییر نقش مدیر پروژه به مجوز مدیریت نقش‌ها نیاز دارد.', status: 403 };
+          }
+        }
+      }
       let user = body.userId ? db.users.find((u) => u.id === body.userId) : undefined;
+      if (body.userId && !user) return { error: 'کاربر مورد نظر یافت نشد.', status: 404 };
       if (user) {
         const canEditTarget =
           user.id === access.user.id ||
@@ -128,9 +151,12 @@ export async function POST(req: NextRequest) {
         if (!canEditTarget) {
           return null;
         }
+        if (body.membershipId && typeof body.email === 'string' && !body.email.trim() && user.passwordHash && !user.username) {
+          return { error: 'این کاربر برای ورود به حساب به ایمیل نیاز دارد.', status: 400 };
+        }
         user.fullName = body.fullName!.trim();
         user.jobTitle = body.jobTitle!.trim();
-        if (body.email?.trim()) user.email = body.email.trim();
+        if (body.email?.trim() || (body.membershipId && typeof body.email === 'string')) user.email = body.email!.trim();
         if (body.phone !== undefined) user.phone = body.phone.trim();
         if (body.primaryDiscipline) user.primaryDiscipline = body.primaryDiscipline;
         if (body.weeklyCapacityHours !== undefined) {
@@ -171,9 +197,25 @@ export async function POST(req: NextRequest) {
           (m) => m.projectId === projectId && m.userId === activeUser.id
         );
         if (existingMem) {
+          const previousRole = existingMem.projectRole;
+          const previousTeam = existingMem.teamId;
           existingMem.projectRole = body.projectRole;
           if (proposedTitle !== undefined) existingMem.positionTitle = proposedTitle;
           if (defaultTeam) existingMem.teamId = defaultTeam;
+          if (body.membershipId && (previousRole !== existingMem.projectRole || previousTeam !== existingMem.teamId)) {
+            db.auditEvents.unshift({
+              id: `aud_${Date.now()}_mem`,
+              projectId,
+              actorId: access.user.id,
+              actorLabel: access.user.fullName,
+              eventType: 'role_updated',
+              title: 'به‌روزرسانی عضویت در پروژه',
+              referenceLabel: activeUser.fullName,
+              beforeValue: PROJECT_ROLE_LABELS[previousRole],
+              afterValue: PROJECT_ROLE_LABELS[existingMem.projectRole],
+              createdAt: now,
+            });
+          }
         } else {
           db.memberships.push({
             id: `mem_${Date.now()}`,
@@ -191,12 +233,13 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      return sanitizeUser(activeUser);
+      return { user: sanitizeUser(activeUser) };
     });
     if (!result) {
       return NextResponse.json({ error: 'شما مجوز ویرایش این کاربر را ندارید.' }, { status: 403 });
     }
-    return NextResponse.json({ user: result });
+    if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json(result);
   }
 
   if (body.action === 'update_membership') {
@@ -256,13 +299,16 @@ export async function POST(req: NextRequest) {
     if (!body.userId) {
       return NextResponse.json({ error: 'شناسه کاربر الزامی است.' }, { status: 400 });
     }
+    if (body.membershipId !== undefined && (typeof body.membershipId !== 'string' || !body.membershipId)) {
+      return NextResponse.json({ error: 'شناسه عضویت پروژه نامعتبر است.' }, { status: 400 });
+    }
     const outcome = await mutateDatabase((db) => {
       const project = db.projects.find((p) => p.id === projectId);
       if (project && project.managerId === body.userId) {
         return { error: 'مدیر اصلی پروژه قابل حذف نیست؛ ابتدا مدیر پروژه را در تنظیمات پروژه تغییر دهید.', status: 400 as const };
       }
       const idx = db.memberships.findIndex(
-        (m) => m.projectId === projectId && m.userId === body.userId
+        (m) => m.projectId === projectId && m.userId === body.userId && (!body.membershipId || m.id === body.membershipId)
       );
       if (idx === -1) {
         return { error: 'این کاربر در این پروژه عضو نیست.', status: 404 as const };

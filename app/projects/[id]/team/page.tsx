@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -8,6 +8,8 @@ import {
   UserPlus,
   Search,
   Trash2,
+  Pencil,
+  Save,
   CheckCircle2,
   ShieldCheck,
   Building2,
@@ -25,7 +27,7 @@ import {
 } from '@/components/ui/JointworkPrimitives';
 import { toPersianDigits } from '@/lib/jalali';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
-import type { DisciplineKey, ProjectRole } from '@/lib/types';
+import type { DisciplineKey, ProjectMembership, ProjectRole, User } from '@/lib/types';
 
 const DISCIPLINE_LABELS: Record<DisciplineKey, string> = {
   architecture: 'معماری',
@@ -47,9 +49,27 @@ export default function ProjectTeamPage() {
   const [pendingRoleByUser, setPendingRoleByUser] = useState<Record<string, ProjectRole>>({});
   const [pendingTeamByUser, setPendingTeamByUser] = useState<Record<string, string>>({});
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{ projectId: string; userId: string; membershipId: string; fullName: string } | null>(null);
+  const [removingMember, setRemovingMember] = useState(false);
+  const [removeError, setRemoveError] = useState('');
+  const removeDialog = useRef<HTMLDialogElement>(null);
 
-  // New person in People Bank + immediate assignment modal
+  useEffect(() => {
+    if (!removeTarget) return;
+    const dialog = removeDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => { if (dialog.open) dialog.close(); };
+  }, [removeTarget]);
+
+  // Shared add/edit person modal
   const [newPersonOpen, setNewPersonOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState<{
+    userId: string;
+    membershipId: string;
+    teamId: string;
+    projectRole: ProjectRole;
+  } | null>(null);
   const [newFullName, setNewFullName] = useState('');
   const [newJobTitle, setNewJobTitle] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -150,6 +170,42 @@ export default function ProjectTeamPage() {
     );
   };
 
+  const editedMembership = editingMember ? memberships.find(m =>
+    m.id === editingMember.membershipId && m.userId === editingMember.userId
+  ) : undefined;
+  const modalRole = editingMember && editingMember.teamId === newTeamId && editingMember.projectRole === newProjectRole
+    ? newProjectRole
+    : roleForTeam(newTeamId, newProjectRole);
+  const allowedModalRoles = teamRoles(newTeamId);
+  const modalRoles = allowedModalRoles.includes(modalRole) ? allowedModalRoles : [modalRole, ...allowedModalRoles];
+
+  function openPersonModal(member?: { user: User; membership: ProjectMembership }) {
+    if (creatingPerson) return;
+    const user = member?.user;
+    const discipline = user?.primaryDiscipline ?? 'architecture';
+    setEditingMember(member ? {
+      userId: member.user.id,
+      membershipId: member.membership.id,
+      teamId: member.membership.teamId,
+      projectRole: member.membership.projectRole,
+    } : null);
+    setNewFullName(user?.fullName ?? '');
+    setNewJobTitle(user?.jobTitle ?? '');
+    setNewEmail(user?.email ?? '');
+    setNewPhone(user?.phone ?? '');
+    setNewDiscipline(discipline);
+    setNewCapacity(user?.weeklyCapacityHours ?? 40);
+    setNewProjectRole(member?.membership.projectRole ?? 'team_member');
+    setNewTeamId(member?.membership.teamId ?? getDefaultTeamForUser(discipline));
+    setNewPersonOpen(true);
+  }
+
+  function closePersonModal() {
+    if (creatingPerson) return;
+    setNewPersonOpen(false);
+    setEditingMember(null);
+  }
+
   const handleUpsertMembership = async (
     userId: string,
     projectRole: ProjectRole,
@@ -185,7 +241,22 @@ export default function ProjectTeamPage() {
     }
   };
 
-  const handleRemoveMembership = async (userId: string, fullName: string) => {
+  function closeRemoveConfirmation() {
+    if (removingMember) return;
+    setRemoveTarget(null);
+    setRemoveError('');
+  }
+
+  const handleRemoveMembership = async () => {
+    if (!removeTarget || removingMember) return;
+    const { userId, membershipId, fullName } = removeTarget;
+    if (removeTarget.projectId !== projectId || !canManageMembers || project.managerId === userId ||
+      !memberships.some(m => m.id === membershipId && m.userId === userId)) {
+      setRemoveError('عضویت یا دسترسی این فرد تغییر کرده است. پنجره را ببندید و دوباره بررسی کنید.');
+      return;
+    }
+    setRemovingMember(true);
+    setRemoveError('');
     setBusyUserId(userId);
     try {
       const res = await apiFetch('/api/teams', {
@@ -195,26 +266,39 @@ export default function ProjectTeamPage() {
           action: 'remove_membership',
           projectId,
           userId,
+          membershipId,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || 'خطا در حذف عضو از پروژه', 'error');
+        setRemoveError(data.error || 'خطا در حذف عضو از پروژه');
         return;
       }
+      setRemoveTarget(null);
       await refresh();
       showToast(`${fullName} از این پروژه حذف شد (اطلاعات او در بانک افراد سازمان حفظ می‌شود).`, 'info');
+    } catch (error) {
+      setRemoveError(error instanceof Error ? error.message : 'خطا در حذف عضو از پروژه');
     } finally {
+      setRemovingMember(false);
       setBusyUserId(null);
     }
   };
 
-  const handleCreateNewPerson = async (e: React.FormEvent) => {
+  const handleSavePerson = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingPerson) return;
     if (!newFullName.trim() || !newJobTitle.trim()) {
       showToast('نام کامل و عنوان شغلی الزامی است.', 'error');
       return;
     }
+    if (editingMember && !editedMembership) {
+      showToast('این فرد دیگر عضو پروژه نیست.', 'error');
+      return;
+    }
+    const teamId = editingMember ? newTeamId : newTeamId || getDefaultTeamForUser(newDiscipline);
+    const role = roleForTeam(teamId, newProjectRole);
+    const updateMembership = !editingMember || editingMember.teamId !== teamId || editingMember.projectRole !== newProjectRole;
     setCreatingPerson(true);
     try {
       const res = await apiFetch('/api/teams', {
@@ -223,33 +307,30 @@ export default function ProjectTeamPage() {
         body: JSON.stringify({
           action: 'upsert_user',
           projectId,
+          userId: editingMember?.userId,
+          membershipId: editingMember?.membershipId,
           fullName: newFullName.trim(),
           jobTitle: newJobTitle.trim(),
-          email: newEmail.trim() || undefined,
-          phone: newPhone.trim() || undefined,
+          email: newEmail.trim(),
+          phone: newPhone.trim(),
           primaryDiscipline: newDiscipline,
           weeklyCapacityHours: newCapacity,
-          projectRole: roleForTeam(newTeamId || getDefaultTeamForUser(newDiscipline), newProjectRole),
-          positionTitle: newJobTitle.trim(),
-          teamId: newTeamId || getDefaultTeamForUser(newDiscipline),
+          projectRole: updateMembership ? role : undefined,
+          positionTitle: editingMember ? undefined : newJobTitle.trim(),
+          teamId: updateMembership ? teamId : undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || 'خطا در ثبت فرد جدید', 'error');
+        showToast(data.error || 'خطا در ذخیره اطلاعات فرد', 'error');
         return;
       }
-      setNewFullName('');
-      setNewJobTitle('');
-      setNewEmail('');
-      setNewPhone('');
-      setNewDiscipline('architecture');
-      setNewCapacity(40);
-      setNewProjectRole('team_member');
-      setNewTeamId('');
       setNewPersonOpen(false);
+      setEditingMember(null);
       await refresh();
-      showToast('فرد جدید در بانک افراد سازمان ثبت و بلافاصله به این پروژه اضافه شد.');
+      showToast(editingMember ? 'اطلاعات عضو پروژه به‌روزرسانی شد.' : 'فرد جدید در بانک افراد سازمان ثبت و بلافاصله به این پروژه اضافه شد.');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'خطا در ذخیره اطلاعات فرد', 'error');
     } finally {
       setCreatingPerson(false);
     }
@@ -266,10 +347,7 @@ export default function ProjectTeamPage() {
               <button
                 type="button"
                 data-testid="open-new-person-modal"
-                onClick={() => {
-                  setNewTeamId(getDefaultTeamForUser(newDiscipline));
-                  setNewPersonOpen(true);
-                }}
+                onClick={() => openPersonModal()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-medium hover:bg-[#0A6261]"
               >
                 <UserPlus className="w-4 h-4" />
@@ -446,7 +524,14 @@ export default function ProjectTeamPage() {
                         </select>
                       )}
 
-                      {canManageMembers && (
+                      {canManageMembers && (<div dir="rtl" className="flex shrink-0 items-center gap-2">
+                        <button type="button" disabled={isBusy}
+                          title={`ویرایش ${user.fullName}`} aria-label={`ویرایش ${user.fullName}`}
+                          data-testid={`edit-project-member-${user.id}`}
+                          onClick={() => openPersonModal({ user, membership })}
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-[#0E7C7B] hover:border-[#0E7C7B]/40 hover:bg-teal-50 disabled:opacity-35 disabled:cursor-not-allowed transition-colors">
+                          <Pencil className="w-4 h-4" />
+                        </button>
                         <button
                           type="button"
                           disabled={isPrimaryManager || isBusy}
@@ -456,12 +541,15 @@ export default function ProjectTeamPage() {
                               : `حذف ${user.fullName} از این پروژه`
                           }
                           aria-label={`حذف ${user.fullName} از پروژه`}
-                          onClick={() => void handleRemoveMembership(user.id, user.fullName)}
+                          onClick={() => {
+                            setRemoveError('');
+                            setRemoveTarget({ projectId, userId: user.id, membershipId: membership.id, fullName: user.fullName });
+                          }}
                           className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
-                      )}
+                      </div>)}
                     </div>
                   </div>
                 );
@@ -641,40 +729,71 @@ export default function ProjectTeamPage() {
         </section>
       </div>
 
-      {/* Modal: Define new person in Organization People Bank + assign to project */}
+      {removeTarget && <dialog ref={removeDialog} role="alertdialog" aria-modal="true"
+        aria-labelledby="remove-member-title" aria-describedby="remove-member-description" data-testid="remove-member-confirmation"
+        onCancel={event => { event.preventDefault(); closeRemoveConfirmation(); }}
+        onClick={event => { if (event.target === event.currentTarget) closeRemoveConfirmation(); }}
+        className="m-auto w-[min(94vw,25rem)] rounded-xl border border-slate-200 bg-white p-0 text-[#0F2537] shadow-2xl backdrop:bg-slate-900/50">
+        <div className="p-5 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+              <Trash2 className="size-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 id="remove-member-title" className="text-base font-bold">حذف عضو از پروژه</h2>
+              <p id="remove-member-description" className="mt-1 text-sm leading-relaxed text-slate-600">
+                آیا از حذف «{removeTarget.fullName}» از این پروژه مطمئن هستید؟ اطلاعات فرد در بانک افراد حفظ می‌شود.
+              </p>
+            </div>
+          </div>
+          {removeError && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">{removeError}</p>}
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button type="button" autoFocus disabled={removingMember} onClick={closeRemoveConfirmation}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">انصراف</button>
+            <button type="button" disabled={removingMember} onClick={() => void handleRemoveMembership()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              data-testid="confirm-remove-project-member">
+              <Trash2 className="size-4" aria-hidden="true" />{removingMember ? 'در حال حذف...' : 'بله، حذف شود'}
+            </button>
+          </div>
+        </div>
+      </dialog>}
+
+      {/* Shared modal for adding a person or editing an existing project member */}
       {newPersonOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
-          onClick={() => setNewPersonOpen(false)}
+          onClick={closePersonModal}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="new-person-modal-title"
             data-testid="new-person-modal"
-            className="w-full max-w-lg bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+            data-mode={editingMember ? 'edit' : 'add'}
+            className="w-full max-w-lg max-h-[90dvh] bg-white rounded-xl border border-slate-200 shadow-2xl overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h2 id="new-person-modal-title" className="text-sm font-bold text-[#0F2537]">
-                  تعریف فرد جدید در بانک افراد و افزودن به پروژه
+                  {editingMember ? 'ویرایش عضو پروژه' : 'تعریف فرد جدید در بانک افراد و افزودن به پروژه'}
                 </h2>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  این فرد در بانک افراد سازمان ذخیره شده و هم‌زمان به «{project.title}» اضافه می‌شود.
+                  {editingMember ? `اطلاعات فرد در بانک افراد و عضویت او در «${project.title}» به‌روزرسانی می‌شود.` : `این فرد در بانک افراد سازمان ذخیره شده و هم‌زمان به «${project.title}» اضافه می‌شود.`}
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="بستن پنجره"
-                onClick={() => setNewPersonOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                onClick={closePersonModal} disabled={creatingPerson}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateNewPerson} className="p-5 space-y-4">
+            <form onSubmit={handleSavePerson} className="p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label htmlFor="np-name" className="block text-xs font-semibold text-[#0F2537] mb-1">
@@ -714,7 +833,7 @@ export default function ProjectTeamPage() {
                     onChange={(e) => {
                       const d = e.target.value as DisciplineKey;
                       setNewDiscipline(d);
-                      setNewTeamId(getDefaultTeamForUser(d));
+                      if (!editingMember) setNewTeamId(getDefaultTeamForUser(d));
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs"
                   >
@@ -746,11 +865,11 @@ export default function ProjectTeamPage() {
                   </label>
                   <select
                     id="np-role"
-                    value={roleForTeam(newTeamId, newProjectRole)}
+                    value={modalRole}
                     onChange={(e) => setNewProjectRole(e.target.value as ProjectRole)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs"
                   >
-                    {teamRoles(newTeamId).map((r) => (
+                    {modalRoles.map((r) => (
                       <option key={r} value={r}>
                         {PROJECT_ROLE_LABELS[r]}
                       </option>
@@ -764,9 +883,14 @@ export default function ProjectTeamPage() {
                   <select
                     id="np-team"
                     value={newTeamId}
-                    onChange={(e) => setNewTeamId(e.target.value)}
+                    onChange={(e) => {
+                      const teamId = e.target.value;
+                      setNewTeamId(teamId);
+                      setNewProjectRole(roleForTeam(teamId, newProjectRole));
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs"
                   >
+                    {!projectTeams.some(t => t.id === newTeamId) && <option value={newTeamId}>{newTeamId ? 'تیم قبلی' : 'بدون تیم'}</option>}
                     {projectTeams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
@@ -807,8 +931,8 @@ export default function ProjectTeamPage() {
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setNewPersonOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  onClick={closePersonModal} disabled={creatingPerson}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                 >
                   انصراف
                 </button>
@@ -817,8 +941,8 @@ export default function ProjectTeamPage() {
                   disabled={creatingPerson}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs font-semibold hover:bg-[#0A6261] disabled:opacity-60"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>{creatingPerson ? 'در حال ثبت...' : 'ثبت در بانک و افزودن به پروژه'}</span>
+                  {editingMember ? <Save className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
+                  <span>{creatingPerson ? 'در حال ذخیره...' : editingMember ? 'ذخیره تغییرات' : 'ثبت در بانک و افزودن به پروژه'}</span>
                 </button>
               </div>
             </form>
