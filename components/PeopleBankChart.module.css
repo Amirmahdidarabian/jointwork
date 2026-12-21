@@ -1,0 +1,211 @@
+.chart {
+  container-type: inline-size;
+  --ink: #123644;
+  --line: #75929b;
+  --gap: 0.75rem;
+  color: var(--ink);
+  border: 1px solid #dbe6e9;
+  border-radius: 0.75rem;
+  background: #f2f7f8;
+}
+
+.canvas {
+  display: grid;
+  gap: var(--gap);
+  padding: clamp(0.5rem, 2cqi, 1.25rem);
+}
+
+.lead,
+.manager {
+  justify-self: center;
+  width: min(100%, 26rem);
+  border-radius: 0.65rem;
+  background: #123644;
+  color: white;
+  padding: 0.65rem 0.9rem;
+  text-align: center;
+}
+
+.manager {
+  width: min(100%, 18rem);
+  background: #14675e;
+}
+
+.lead h3,
+.manager h3,
+.panel > h3 {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.lead ul,
+.manager ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.2rem 0.85rem;
+  font-size: 0.875rem;
+}
+
+.upper,
+.lower,
+.panelGrid {
+  display: grid;
+  align-items: start;
+  gap: var(--gap);
+}
+
+.upper,
+.panelGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+
+.upperSlot {
+  min-width: 0;
+}
+
+.branch {
+  --accent: #475d69;
+  --tint: #e9eff2;
+  overflow: hidden;
+  min-width: 0;
+  border: 1px solid #dbe6e9;
+  border-radius: 0.55rem;
+  background: #fff;
+}
+
+.branch[data-tone='teal'] { --accent: #14675e; --tint: #e3f2ec; }
+.branch[data-tone='blue'] { --accent: #235a86; --tint: #e7f0fa; }
+.branch[data-tone='violet'] { --accent: #674882; --tint: #f0e9f6; }
+.branch[data-tone='amber'] { --accent: #805517; --tint: #fbf0db; }
+
+.heading,
+.unitHeading {
+  padding: 0.35rem 0.6rem;
+  color: var(--accent);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.heading { background: var(--tint); }
+.unitHeading { border-block: 1px solid #e5edef; }
+
+.rows li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 0.35rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.rows li + li { border-block-start: 1px solid #eff3f5; }
+
+.rows strong {
+  color: var(--accent);
+  border-inline-start: 1px solid #e5edef;
+  padding-inline-start: 0.35rem;
+}
+
+.panel {
+  min-width: 0;
+  border: 1px solid #d7e5e9;
+  border-radius: 0.7rem;
+  background: #e8f1f3;
+  padding: 0.55rem;
+}
+
+.panel > h3 { margin-block-end: 0.45rem; }
+
+@container (min-width: 50rem) {
+  .lower[data-split='true'] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .lower .panel:first-child .panelGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 63rem) {
+  .upper {
+    --stem: 1rem;
+    --half-column: calc((100% - (var(--branch-count) - 1) * var(--gap)) / var(--branch-count) / 2);
+    position: relative;
+    grid-template-columns: repeat(var(--branch-count), minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .upper[data-linked='true'] {
+    padding-block-start: var(--stem);
+  }
+
+  .upper[data-linked='true']::before {
+    content: '';
+    position: absolute;
+    inset-inline: var(--half-column);
+    inset-block-start: 0;
+    border-block-start: 1px solid var(--line);
+  }
+
+  .upperSlot {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .upper[data-linked='true'] .upperSlot::before,
+  .upper[data-linked='true']::after,
+  .lower[data-linked='true']::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: 50%;
+    block-size: var(--gap);
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .upper[data-linked='true'] .upperSlot::before {
+    inset-block-end: 100%;
+    block-size: var(--stem);
+  }
+
+  .upper[data-linked='true']::after,
+  .lower[data-linked='true']::before {
+    inset-block-end: 100%;
+  }
+
+  .extension {
+    align-self: center;
+    flex: 1;
+    min-height: var(--gap);
+    border-inline-start: 1px solid var(--line);
+    margin-block-end: calc(-1 * var(--gap));
+  }
+
+  .lower {
+    position: relative;
+  }
+
+  .lower[data-split='true'][data-linked='true'] {
+    padding-block-start: 0.9rem;
+  }
+
+  .lower[data-split='true'][data-linked='true']::after {
+    content: '';
+    position: absolute;
+    inset-inline: 20% 30%;
+    inset-block-start: 0;
+    block-size: 0.9rem;
+    border: 1px solid var(--line);
+    border-block-end: 0;
+  }
+}
+
+@container (min-width: 76rem) {
+  .lower[data-split='true'] .panel:last-child .panelGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

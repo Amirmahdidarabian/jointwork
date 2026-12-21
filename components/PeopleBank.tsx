@@ -1,7 +1,8 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
-import { ChevronDown, FileUp, Search, X } from 'lucide-react';
+import { FileUp, List, Network, Search, X } from 'lucide-react';
+import { PeopleBankChart, peopleBankSearchKey } from '@/components/PeopleBankChart';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner } from '@/components/ui/JointworkPrimitives';
 import { toPersianDigits } from '@/lib/jalali';
@@ -124,27 +125,31 @@ export function PeopleBankImport() {
   );
 }
 
-function searchable(text: string) {
-  return text.normalize('NFKC').toLowerCase().replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c]+/g, '');
-}
-
 const PAGE_SIZE = 20;
 
 export function PeopleBankDirectory({ people }: { people: User[] }) {
+  const [view, setView] = useState<'list' | 'chart'>('list');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const term = searchable(query);
-  const results = people.filter(person => searchable([
+  const term = peopleBankSearchKey(query);
+  const results = people.filter(person => peopleBankSearchKey([
     person.fullName, person.jobTitle,
-    ...(person.peopleBankPositions ?? []).flatMap(position => [position.title, position.unit]),
+    ...(person.peopleBankPositions ?? []).flatMap(position => [position.title, position.unit, position.group]),
   ].join(' ')).includes(term));
 
   return (
-    <details className="rounded-xl border border-slate-200 bg-white">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-4 py-3 text-sm font-bold text-[#0F2537]">
-        <span>افراد ثبت‌شده در بانک ({toPersianDigits(people.length)})</span>
-        <ChevronDown className="size-4 text-slate-500" aria-hidden="true" />
-      </summary>
+    <section className="rounded-xl border border-slate-200 bg-white" aria-labelledby="people-bank-title">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <h2 id="people-bank-title" className="text-base font-bold text-[#0F2537]">
+          افراد ثبت‌شده در بانک ({toPersianDigits(people.length)})
+        </h2>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="شیوهٔ نمایش بانک افراد">
+          <button type="button" aria-pressed={view === 'list'} className={view === 'list' ? actionClass : outlineClass}
+            onClick={() => setView('list')}><List className="size-4" aria-hidden="true" /> فهرست</button>
+          <button type="button" aria-pressed={view === 'chart'} className={view === 'chart' ? actionClass : outlineClass}
+            onClick={() => setView('chart')}><Network className="size-4" aria-hidden="true" /> نمای چارت</button>
+        </div>
+      </div>
       <div className="space-y-3 border-t border-slate-100 p-4">
         {people.length > 0 && <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3">
           <Search className="size-4 text-slate-500" aria-hidden="true" />
@@ -152,31 +157,33 @@ export function PeopleBankDirectory({ people }: { people: User[] }) {
             onChange={event => { setQuery(event.target.value); setLimit(PAGE_SIZE); }}
             aria-label="جست‌وجوی نام، سمت یا واحد" placeholder="جست‌وجوی نام، سمت یا واحد" />
         </label>}
-        {!results.length && <p className="text-sm text-slate-600">{people.length ? 'فردی پیدا نشد.' : 'هنوز مخاطبی ثبت نشده است.'}</p>}
-        <div className="divide-y divide-slate-100">
-          {results.slice(0, limit).map(person => (
-            <details key={person.id} className="py-2 text-sm">
-              <summary className="cursor-pointer text-slate-700">
-                <span className="font-semibold text-[#0F2537]">{person.fullName}</span>
-                <span className="ms-2 text-xs">{person.jobTitle}</span>
-              </summary>
-              <div className="mt-2 space-y-2 ps-4">
-                {person.peopleBankPositions?.map((position, index) => (
-                  <div key={index} className="rounded-lg bg-slate-50 p-3">
-                    <p className="font-semibold">{position.title}</p>
-                    {(position.group || position.unit) && <p className="text-xs text-slate-600">{[position.group, position.unit].filter(Boolean).join(' / ')}</p>}
-                    {position.duties && <p className="mt-1 leading-6">{position.duties}</p>}
-                    {position.outcome && <p className="mt-1 text-xs text-slate-600"><strong>خروجی مورد انتظار </strong>{position.outcome}</p>}
-                  </div>
-                ))}
-                {!person.peopleBankPositions?.length && <p className="text-xs text-slate-600">برای این فرد شرح وظایف ثبت نشده است.</p>}
-              </div>
-            </details>
-          ))}
-        </div>
-        {results.length > limit && <button type="button" className={outlineClass}
-          onClick={() => setLimit(current => current + PAGE_SIZE)}>نمایش افراد بیشتر</button>}
+        {view === 'chart' ? <PeopleBankChart people={people} query={query} /> : <>
+          {!results.length && <p className="text-sm text-slate-600">{people.length ? 'فردی پیدا نشد.' : 'هنوز مخاطبی ثبت نشده است.'}</p>}
+          <div className="divide-y divide-slate-100">
+            {results.slice(0, limit).map(person => (
+              <details key={person.id} className="py-2 text-sm">
+                <summary className="cursor-pointer text-slate-700">
+                  <span className="font-semibold text-[#0F2537]">{person.fullName}</span>
+                  <span className="ms-2 text-xs">{person.jobTitle}</span>
+                </summary>
+                <div className="mt-2 space-y-2 ps-4">
+                  {person.peopleBankPositions?.map((position, index) => (
+                    <div key={index} className="rounded-lg bg-slate-50 p-3">
+                      <p className="font-semibold">{position.title}</p>
+                      {(position.group || position.unit) && <p className="text-xs text-slate-600">{[position.group, position.unit].filter(Boolean).join(' / ')}</p>}
+                      {position.duties && <p className="mt-1 leading-6">{position.duties}</p>}
+                      {position.outcome && <p className="mt-1 text-xs text-slate-600"><strong>خروجی مورد انتظار </strong>{position.outcome}</p>}
+                    </div>
+                  ))}
+                  {!person.peopleBankPositions?.length && <p className="text-xs text-slate-600">برای این فرد شرح وظایف ثبت نشده است.</p>}
+                </div>
+              </details>
+            ))}
+          </div>
+          {results.length > limit && <button type="button" className={outlineClass}
+            onClick={() => setLimit(current => current + PAGE_SIZE)}>نمایش افراد بیشتر</button>}
+        </>}
       </div>
-    </details>
+    </section>
   );
 }
