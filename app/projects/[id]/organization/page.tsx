@@ -4,12 +4,14 @@ import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner, PageHeader, PermissionDenied, ProjectSubNav } from '@/components/ui/JointworkPrimitives';
-import { getTeamParty, PROJECT_PARTIES, positionsForTeam } from '@/lib/projectOrganization';
-import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
+import { PROJECT_PARTIES } from '@/lib/projectOrganization';
+import { ChartViewPicker, type ChartView } from '@/components/PeopleBank';
+import { ProjectOrganizationViews } from '@/components/ProjectOrganizationViews';
 
 export default function OrganizationPage() {
   const projectId = String(useParams().id);
   const { state, getProject, getUser, can, apiFetch, refresh } = useJointwork();
+  const [view, setView] = useState<ChartView>('tree');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   if (!state) return null;
@@ -22,10 +24,7 @@ export default function OrganizationPage() {
     <div className="space-y-5">
       <PageHeader title="چارت سازمانی پروژه" subtitle={project.title} />
       <ProjectSubNav projectId={projectId} />
-      <div className="rounded-2xl bg-[#0F2537] p-5 text-white">
-        <p className="text-sm text-teal-200">هماهنگی پروژه</p>
-        <h2 className="mt-1 text-lg font-bold">{getUser(project.managerId)?.fullName || 'مدیر پروژه'}</h2>
-      </div>
+      <ChartViewPicker view={view} onChange={setView} />
       {error && <ErrorBanner message={error} />}
       {canManage && <details className="rounded-xl border bg-white p-4">
         <summary className="cursor-pointer font-bold">افزودن تیم یا واحد پروژه</summary>
@@ -62,33 +61,8 @@ export default function OrganizationPage() {
           </button>
         </form>
       </details>}
-      {PROJECT_PARTIES.map((party) => (
-        <details key={party.id} className="space-y-3 rounded-xl border bg-white p-3">
-          <summary className="cursor-pointer text-sm font-bold text-teal-900">{party.label} · {teams.filter(t => getTeamParty(t) === party.id).length} واحد · {memberships.filter(m => teams.some(t => t.id === m.teamId && getTeamParty(t) === party.id)).length} نفر</summary>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {teams.filter((team) => getTeamParty(team) === party.id).map((team) => {
-              const members = memberships.filter((member) => member.teamId === team.id);
-              const ordered = [...members].sort((a, b) =>
-                Number(b.projectRole === 'team_lead') - Number(a.projectRole === 'team_lead'));
-              const positions = positionsForTeam(team);
-              return <article className="rounded-xl border bg-white p-4" key={team.id}>
-                <h3 className="font-bold">{team.name}</h3>
-                {team.organizationName && <p className="text-xs text-slate-600">{team.organizationName}</p>}
-                {members.length > 0 ? <ul className="mt-3 space-y-2 text-sm">
-                  {ordered.map((member) => <li key={member.id} className="flex flex-wrap justify-between gap-2">
-                    <span>{getUser(member.userId)?.fullName || 'عضو پروژه'}</span>
-                    <span className="text-xs text-teal-800">{member.positionTitle || PROJECT_ROLE_LABELS[member.projectRole]}</span>
-                  </li>)}
-                </ul> : <p className="mt-2 text-xs text-slate-500">هنوز فردی تعیین نشده است.</p>}
-                {positions.length > 0 && <details className="mt-3 text-xs text-slate-600">
-                  <summary className="cursor-pointer">سمت‌های قابل انتخاب</summary>
-                  <p className="mt-2 leading-relaxed">{positions.join('، ')}</p>
-                </details>}
-              </article>;
-            })}
-          </div>
-        </details>
-      ))}
+      <ProjectOrganizationViews key={projectId} view={view} teams={teams} memberships={memberships}
+        managerName={getUser(project.managerId)?.fullName || 'مدیر پروژه'} />
     </div>
   );
 }

@@ -125,10 +125,32 @@ export function PeopleBankImport() {
   );
 }
 
+export type ChartView = 'list' | 'chart' | 'tree';
+
+const views = [
+  { id: 'list', label: 'فهرست', icon: List },
+  { id: 'chart', label: 'نمای چارت', icon: PanelsTopLeft },
+  { id: 'tree', label: 'چارت درختی', icon: Network },
+] as const;
+
+export function ChartViewPicker({ view, onChange }: { view: ChartView; onChange: (view: ChartView) => void }) {
+  return (
+    <div className="flex w-full gap-1 sm:w-auto sm:gap-2" role="group" aria-label="شیوهٔ نمایش">
+      {views.map(({ id, label, icon: Icon }) => (
+        <button key={id} type="button" aria-pressed={view === id} onClick={() => onChange(id)}
+          className={`${view === id ? actionClass : outlineClass} min-h-11 flex-1 justify-center max-sm:px-1 max-sm:text-[0.86rem] sm:flex-none`}>
+          <Icon className="hidden size-4 sm:block" aria-hidden="true" />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const PAGE_SIZE = 20;
 
 export function PeopleBankDirectory({ people }: { people: User[] }) {
-  const [view, setView] = useState<'list' | 'chart' | 'tree'>('list');
+  const [view, setView] = useState<ChartView>('list');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const term = peopleBankSearchKey(query);
@@ -143,14 +165,7 @@ export function PeopleBankDirectory({ people }: { people: User[] }) {
         <h2 id="people-bank-title" className="text-base font-bold text-[#0F2537]">
           افراد ثبت‌شده در بانک ({toPersianDigits(people.length)})
         </h2>
-        <div className="flex w-full gap-1 [&>button]:min-h-11 [&>button]:flex-1 [&>button]:justify-center [&>button]:gap-1 [&>button]:px-1 [&>button]:text-[0.86rem] max-sm:[&_svg]:hidden sm:w-auto sm:gap-2 sm:[&>button]:flex-none sm:[&>button]:px-3" role="group" aria-label="شیوهٔ نمایش بانک افراد">
-          <button type="button" aria-pressed={view === 'list'} className={view === 'list' ? actionClass : outlineClass}
-            onClick={() => setView('list')}><List className="size-4" aria-hidden="true" /> فهرست</button>
-          <button type="button" aria-pressed={view === 'chart'} className={view === 'chart' ? actionClass : outlineClass}
-            onClick={() => setView('chart')}><PanelsTopLeft className="size-4" aria-hidden="true" /> نمای چارت</button>
-          <button type="button" aria-pressed={view === 'tree'} className={view === 'tree' ? actionClass : outlineClass}
-            onClick={() => setView('tree')}><Network className="size-4" aria-hidden="true" /> چارت درختی</button>
-        </div>
+        <ChartViewPicker view={view} onChange={setView} />
       </div>
       <div className="space-y-3 border-t border-slate-100 p-2 sm:p-4">
         {people.length > 0 && <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3">

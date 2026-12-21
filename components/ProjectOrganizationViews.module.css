@@ -1,0 +1,101 @@
+.units {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+  margin-block-start: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+dialog.panel {
+  width: min(94vw, 52rem);
+}
+
+.parties {
+  --columns: 2;
+  --rail: 0.6rem;
+  position: relative;
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  justify-items: center;
+  padding-inline-start: var(--rail);
+  padding-top: var(--stem);
+  background: linear-gradient(var(--wire), var(--wire)) top center / 1px var(--stem) no-repeat;
+}
+
+.slot {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  padding-block: var(--stem);
+}
+
+.slot::before, .slot::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  background: var(--wire);
+}
+
+.slot::before {
+  height: 1px;
+  inset-inline: 0;
+}
+
+.slot:last-child::before { inset-inline-end: 50%; }
+
+/* Join the start of each wrapped row to the next one. */
+@container (width < 36rem) {
+  .slot:nth-child(odd)::before { inset-inline-start: calc(-1 * var(--rail)); }
+  .slot:nth-child(even)::before { inset-inline-end: 50%; }
+  .slot:nth-child(odd):not(:last-child)::after {
+    right: calc(-1 * var(--rail));
+    width: 1px;
+    height: 100%;
+  }
+}
+
+@container (36rem <= width < 68rem) {
+  .slot:nth-child(4n + 1)::before { inset-inline-start: calc(-1 * var(--rail)); }
+  .slot:nth-child(4n)::before { inset-inline-end: 50%; }
+  .slot:first-child::after {
+    right: calc(-1 * var(--rail));
+    width: 1px;
+    height: 100%;
+  }
+}
+
+.slot > button[data-color='blue'] {
+  --accent: #285d90;
+  --edge: #9ebbd6;
+  --tint: #eaf5ff;
+}
+
+.slot > button::before {
+  content: '';
+  position: absolute;
+  top: calc(-1 * var(--stem) - 1px);
+  height: var(--stem);
+  width: 1px;
+  background: var(--wire);
+}
+
+.slot > button::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+@container (min-width: 36rem) {
+  .parties { --columns: 4; }
+}
+
+@container (min-width: 68rem) {
+  .parties { --columns: 7; --rail: 0rem; }
+  .slot:first-child::before { inset-inline-start: 50%; }
+}
