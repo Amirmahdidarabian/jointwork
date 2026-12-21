@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
-import { FileUp, List, Network, Search, X } from 'lucide-react';
+import { FileUp, List, Network, PanelsTopLeft, Search, X } from 'lucide-react';
 import { PeopleBankChart, peopleBankSearchKey } from '@/components/PeopleBankChart';
 import { useJointwork } from '@/components/JointworkProvider';
 import { ErrorBanner } from '@/components/ui/JointworkPrimitives';
@@ -128,7 +128,7 @@ export function PeopleBankImport() {
 const PAGE_SIZE = 20;
 
 export function PeopleBankDirectory({ people }: { people: User[] }) {
-  const [view, setView] = useState<'list' | 'chart'>('list');
+  const [view, setView] = useState<'list' | 'chart' | 'tree'>('list');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const term = peopleBankSearchKey(query);
@@ -143,21 +143,23 @@ export function PeopleBankDirectory({ people }: { people: User[] }) {
         <h2 id="people-bank-title" className="text-base font-bold text-[#0F2537]">
           افراد ثبت‌شده در بانک ({toPersianDigits(people.length)})
         </h2>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="شیوهٔ نمایش بانک افراد">
+        <div className="flex w-full gap-1 [&>button]:min-h-11 [&>button]:flex-1 [&>button]:justify-center [&>button]:gap-1 [&>button]:px-1 [&>button]:text-[0.86rem] max-sm:[&_svg]:hidden sm:w-auto sm:gap-2 sm:[&>button]:flex-none sm:[&>button]:px-3" role="group" aria-label="شیوهٔ نمایش بانک افراد">
           <button type="button" aria-pressed={view === 'list'} className={view === 'list' ? actionClass : outlineClass}
             onClick={() => setView('list')}><List className="size-4" aria-hidden="true" /> فهرست</button>
           <button type="button" aria-pressed={view === 'chart'} className={view === 'chart' ? actionClass : outlineClass}
-            onClick={() => setView('chart')}><Network className="size-4" aria-hidden="true" /> نمای چارت</button>
+            onClick={() => setView('chart')}><PanelsTopLeft className="size-4" aria-hidden="true" /> نمای چارت</button>
+          <button type="button" aria-pressed={view === 'tree'} className={view === 'tree' ? actionClass : outlineClass}
+            onClick={() => setView('tree')}><Network className="size-4" aria-hidden="true" /> چارت درختی</button>
         </div>
       </div>
-      <div className="space-y-3 border-t border-slate-100 p-4">
+      <div className="space-y-3 border-t border-slate-100 p-2 sm:p-4">
         {people.length > 0 && <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3">
           <Search className="size-4 text-slate-500" aria-hidden="true" />
           <input type="search" value={query} className="w-full bg-transparent py-2 text-sm"
             onChange={event => { setQuery(event.target.value); setLimit(PAGE_SIZE); }}
             aria-label="جست‌وجوی نام، سمت یا واحد" placeholder="جست‌وجوی نام، سمت یا واحد" />
         </label>}
-        {view === 'chart' ? <PeopleBankChart people={people} query={query} /> : <>
+        {view !== 'list' ? <PeopleBankChart people={people} query={query} tree={view === 'tree'} /> : <>
           {!results.length && <p className="text-sm text-slate-600">{people.length ? 'فردی پیدا نشد.' : 'هنوز مخاطبی ثبت نشده است.'}</p>}
           <div className="divide-y divide-slate-100">
             {results.slice(0, limit).map(person => (

@@ -1,0 +1,264 @@
+.tree {
+  container-type: inline-size;
+  --wire: #92a4b3;
+  --stem: 1.15rem;
+  display: grid;
+  justify-items: center;
+  padding: 1.2rem 0.4rem;
+  border-radius: 0.85rem;
+  background: #fafbfd;
+  border: 1px solid #e8edf2;
+  color: #173341;
+}
+
+.card {
+  --accent: #655495;
+  --edge: #b7abd6;
+  --tint: #f3f0fc;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  width: min(96%, 9.5rem);
+  min-height: 12.5rem;
+  padding: 0.45rem 0.52rem 0.85rem;
+  background: linear-gradient(155deg, var(--tint), white 42%);
+  border: 1px solid var(--edge);
+  border-radius: 6rem;
+  box-shadow: 0 5px 12px #20365708;
+  text-align: center;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.card[data-color='rose'] { --accent: #943d69; --edge: #dfacc5; --tint: #fbf0f5; }
+.card[data-color='amber'] { --accent: #875014; --edge: #e2bd89; --tint: #fff5e8; }
+.card[data-color='teal'] { --accent: #10665f; --edge: #93c6be; --tint: #e8f7f3; }
+
+.card:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+  box-shadow: 0 6px 18px #20365715;
+}
+
+.avatar {
+  width: clamp(3.2rem, 11cqi, 4.4rem);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 60% 30%, #fff 28%, #f5f6f9 68%, #d7dbe3);
+  box-shadow: -4px 8px 11px #26324226, inset 0 2px 3px #fff;
+  margin-bottom: 0.65rem;
+}
+
+.portrait {
+  position: relative;
+  width: 52%;
+  height: 58%;
+  overflow: hidden;
+  border-radius: 45%;
+}
+
+.portrait::before,
+.portrait::after {
+  content: '';
+  position: absolute;
+}
+
+.portrait::before {
+  top: 3%;
+  left: 26%;
+  width: 48%;
+  height: 59%;
+  border-radius: 45% 45% 48% 48%;
+  background: linear-gradient(120deg, #f8cfaa, #d99575);
+  box-shadow: inset 1px 5px 0 #453830;
+}
+
+.portrait::after {
+  bottom: 0;
+  inset-inline: 0;
+  height: 44%;
+  border-radius: 50% 50% 0 0;
+  background: linear-gradient(65deg, #192838 43%, transparent 44%),
+    linear-gradient(-65deg, #304156 43%, transparent 44%),
+    linear-gradient(90deg, white 46%, var(--accent) 46% 54%, white 54%);
+}
+
+.label { font-weight: 700; color: var(--accent); }
+.role { color: #485e6b; }
+.count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  padding-top: 0.45rem;
+  margin-top: auto;
+  color: var(--accent);
+}
+
+.branches, .children {
+  width: 100%;
+  display: grid;
+  position: relative;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  justify-items: center;
+}
+
+.branch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.branch > .card { flex: 1; }
+.branches > :only-child, .children > :only-child { grid-column: 1 / -1; }
+.branches > :only-child { max-width: 26rem; }
+
+.tree [data-connected='true'] {
+  padding-top: calc(2 * var(--stem));
+  background: linear-gradient(var(--wire), var(--wire)) center top / 1px var(--stem) no-repeat;
+}
+
+.tree [data-connected='true']::before {
+  content: '';
+  position: absolute;
+  top: var(--stem);
+  inset-inline: 25%;
+  height: var(--stem);
+  border: 1px solid var(--wire);
+  border-bottom: 0;
+}
+
+.tree [data-connected='true']:has(> :only-child)::before {
+  inset-inline: 50% auto;
+  border-width: 0 0 0 1px;
+}
+
+.tree [data-connected='true'] > .card::before,
+.branches[data-connected='true'] > .branch > .card::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+.additional {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.85rem;
+}
+
+.additional:not(:first-child) {
+  margin-top: 1.3rem;
+  border-top: 1px dashed #c1cfd6;
+  padding-top: 1.3rem;
+}
+
+.additional .card { width: min(46%, 9.5rem); }
+
+@container (max-width: 34rem) {
+  .branches {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 1.5rem;
+  }
+  /* A shared rail keeps the two stacked branches connected to the same parent. */
+  .branches[data-connected='true']:has(> .branch + .branch) {
+    padding-top: var(--stem);
+    padding-inline-start: 0.75rem;
+    background: none;
+  }
+
+  .branches[data-connected='true']:has(> .branch + .branch)::before {
+    inset: calc(-1 * var(--stem)) 0 auto 50%;
+    height: calc(var(--stem) * 2);
+    border: 0;
+    border-top: 1px solid var(--wire);
+    border-right: 1px solid var(--wire);
+    z-index: 0;
+  }
+
+  .tree > .card { z-index: 1; }
+  .branches[data-connected='true'] > .branch:not(:only-child) { position: relative; }
+  .branches[data-connected='true'] > .branch:not(:only-child)::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: -0.75rem;
+    height: 5.5rem;
+    width: 50%;
+    border-right: 1px solid var(--wire);
+    border-bottom: 1px solid var(--wire);
+  }
+
+  .branches[data-connected='true'] > .branch + .branch::before {
+    top: -1.5rem;
+    height: 7rem;
+  }
+
+  .branches[data-connected='true'] > .branch:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    right: -0.75rem;
+    top: 5.5rem;
+    bottom: 0;
+    border-right: 1px solid var(--wire);
+  }
+
+  .branches[data-connected='true'] > .branch:not(:only-child) > .card::before {
+    right: -4px;
+    top: calc(5.5rem - 4px);
+  }
+  .card { min-height: 11rem; }
+}
+
+.dialog {
+  margin: auto;
+  width: min(94vw, 33rem);
+  max-height: 84dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: #173341;
+  border: 1px solid #d8e4e9;
+  border-radius: 1rem;
+  background: white;
+  padding: 0 1rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.dialog::backdrop { background: #12273470; }
+
+.dialog header {
+  display: flex;
+  position: sticky;
+  top: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 0.5rem;
+  border-bottom: 1px solid #dee7ea;
+  background: white;
+  font-weight: 700;
+}
+
+.dialog button {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+}
+
+.dialog h4 { margin-top: 0.7rem; font-weight: bold; color: #0c6966; }
+.dialog details { border-bottom: 1px solid #eaf0f3; }
+.dialog summary { padding-block: 0.7rem; }
+.dialog p { margin-bottom: 0.7rem; line-height: 1.8; color: #405664; }

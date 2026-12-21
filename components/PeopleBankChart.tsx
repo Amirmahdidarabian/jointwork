@@ -1,9 +1,10 @@
 import type { CSSProperties } from 'react';
 import type { PeopleBankPosition, User } from '@/lib/types';
+import { PeopleTree } from './PeopleTree';
 import styles from './PeopleBankChart.module.css';
 
 type Row = { id: string; name: string; position: PeopleBankPosition };
-type Unit = { name: string; rows: Row[] };
+export type Unit = { name: string; rows: Row[] };
 
 const upperUnits = [
   { group: 'کارفرما', label: 'تیم مدیریت کارفرما', tone: 'teal' },
@@ -70,7 +71,7 @@ function UnitsPanel({ title, units }: { title: string; units: Unit[] }) {
   );
 }
 
-export function PeopleBankChart({ people, query }: { people: User[]; query: string }) {
+export function PeopleBankChart({ people, query, tree }: { people: User[]; query: string; tree: boolean }) {
   const term = peopleBankSearchKey(query);
   const groups = new Map<string, { name: string; units: Map<string, Unit> }>();
   for (const person of people) {
@@ -111,17 +112,34 @@ export function PeopleBankChart({ people, query }: { people: User[]; query: stri
 
   const employer = takeUnit('کارفرما', 'کارفرما و نمایندهٔ مجاز');
   const manager = takeUnit('پیمانکار اصلی', 'مدیر پروژهٔ پیمانکار');
-  const upper = upperUnits.flatMap(({ group, label, tone }) => {
+  const upper: { title: string; units: Unit[]; tone: Tone; group: string }[] = upperUnits.flatMap(({ group, label, tone }) => {
     const unit = takeUnit(group, label);
-    return unit ? [{ title: unit.name, units: [unit], tone, contractor: group === 'پیمانکار اصلی' }] : [];
+    return unit ? [{ title: unit.name, units: [unit], tone, group }] : [];
   });
   const external = takeGroup('مراجع، بازرسی و بهره‌برداری');
-  if (external.length) upper.push({ title: 'مراجع، بازرسی و بهره‌برداری', units: external, tone: 'violet', contractor: false });
+  if (external.length) upper.push({ title: 'مراجع، بازرسی و بهره‌برداری', units: external, tone: 'violet', group: 'مراجع، بازرسی و بهره‌برداری' });
 
   const siteLead = takeUnit('اجرای کارگاه', 'مدیر اجرا و سرپرست کارگاه');
   const siteUnits = takeGroup('اجرای کارگاه');
   if (siteLead) siteUnits.unshift(siteLead);
   const technicalUnits = takeGroup('فنی و پشتیبانی پیمانکار');
+  const otherGroups = [...groups.values()].filter(group => group.units.size > 0);
+  if (tree) {
+    return (
+      <PeopleTree
+        employer={employer}
+        management={upper.find(branch => branch.group === 'کارفرما')?.units[0]}
+        consultants={upper.filter(branch => branch.group === 'مشاوران')
+          .flatMap(branch => branch.units)}
+        contractor={upper.find(branch => branch.group === 'پیمانکار اصلی')?.units[0]}
+        manager={manager}
+        site={siteUnits}
+        technical={technicalUnits}
+        external={external}
+        others={otherGroups.map(group => ({ title: group.name, units: [...group.units.values()] }))}
+      />
+    );
+  }
   const connectContractor = upper.length === 5 && !!manager;
 
   return (
@@ -131,9 +149,9 @@ export function PeopleBankChart({ people, query }: { people: User[]; query: stri
         {!!upper.length && (
           <div className={styles.upper} data-linked={!!employer} style={{ '--branch-count': upper.length } as CSSProperties}>
             {upper.map(branch => (
-              <div key={branch.title} className={styles.upperSlot} data-continues={branch.contractor && connectContractor}>
+              <div key={branch.title} className={styles.upperSlot} data-continues={branch.group === 'پیمانکار اصلی' && connectContractor}>
                 <Branch {...branch} />
-                {branch.contractor && connectContractor && <span className={styles.extension} aria-hidden="true" />}
+                {branch.group === 'پیمانکار اصلی' && connectContractor && <span className={styles.extension} aria-hidden="true" />}
               </div>
             ))}
           </div>
@@ -145,7 +163,7 @@ export function PeopleBankChart({ people, query }: { people: User[]; query: stri
             {!!technicalUnits.length && <UnitsPanel title="واحدهای فنی و پشتیبانی پیمانکار" units={technicalUnits} />}
           </div>
         )}
-        {[...groups.values()].filter(group => group.units.size > 0).map(group => (
+        {otherGroups.map(group => (
           <UnitsPanel key={group.name} title={group.name} units={[...group.units.values()]} />
         ))}
       </div>
