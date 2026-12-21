@@ -50,6 +50,14 @@ export type DecisionStatus =
 export type DecisionKind = 'decision' | 'change_request';
 export type DecisionImpactType = 'schedule' | 'design' | 'coordination' | 'cost';
 
+export interface PeopleBankPosition {
+  title: string;
+  group: string;
+  unit: string;
+  duties: string;
+  outcome: string;
+}
+
 export interface User {
   id: string;
   username?: string;
@@ -58,6 +66,7 @@ export interface User {
   email: string;
   phone: string;
   jobTitle: string; // Professional title — distinct from project role
+  peopleBankPositions?: PeopleBankPosition[];
   primaryDiscipline: DisciplineKey;
   avatarInitials: string;
   avatarColor: string;

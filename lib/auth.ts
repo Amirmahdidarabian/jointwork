@@ -82,6 +82,7 @@ export function sanitizeUserForPeer(user: User, includeContact: boolean): User {
   if (!includeContact) {
     safe.email = '';
     safe.phone = '';
+    delete safe.peopleBankPositions;
   }
   return safe;
 }

@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { UserPlus, Award, Shield, Users } from 'lucide-react';
+import { PeopleBankDirectory, PeopleBankImport } from '@/components/PeopleBank';
 import { useJointwork } from '@/components/JointworkProvider';
 import { EmptyState, PageHeader } from '@/components/ui/JointworkPrimitives';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
@@ -34,6 +35,8 @@ export default function TeamsAndMembersPage() {
   if (!state) return null;
 
   const canManage = can(activeProjectId, 'manage_members');
+  const canImport = state.currentUser.isSystemAdmin || state.projects.some(project => can(project.id, 'manage_members'));
+  const bank = state.users.filter(user => user.createdByUserId === state.currentUser.id || user.peopleBankPositions?.length);
 
   const occupied = teams.filter(t => memberships.some(m => m.teamId === t.id));
   const visibleTeams = showEmpty || !occupied.length ? teams : occupied;
@@ -69,6 +72,7 @@ export default function TeamsAndMembersPage() {
         title="بانک افراد و تیم‌ها"
         actions={
           <>
+            {canImport && <PeopleBankImport />}
             <Link
               href={`/teams/users?projectId=${activeProjectId}`}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0E7C7B] text-white text-sm font-medium hover:bg-[#0A6261]"
@@ -93,6 +97,8 @@ export default function TeamsAndMembersPage() {
           </>
         }
       />
+
+      <PeopleBankDirectory people={bank} />
 
       {/* Project Selector */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">

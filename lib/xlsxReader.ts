@@ -124,7 +124,8 @@ function readZipEntryUtf8(
   if (budget.remaining < 0) {
     throw new Error('حجم کل محتوای فایل XLSX بیش از سقف مجاز است.');
   }
-  return raw.toString('utf8');
+  // Some XLSX writers use an explicit namespace prefix for SpreadsheetML tags.
+  return raw.toString('utf8').replace(/(<\/?)[A-Za-z_][\w.-]*:(?=[A-Za-z_])/g, '$1');
 }
 
 function parseSharedStrings(xml: string): string[] {
