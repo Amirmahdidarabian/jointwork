@@ -1016,6 +1016,7 @@ export interface AiProviderSettings {
 }
 
 export interface DatabaseState {
+  ganttV14?: Record<string, import('./ganttV14').V14Record>;
   scheduleHistory?: {projectId:string; version:number; capturedAt:string; tasks:Pick<Task,'id'|'title'>[]}[];
   users: User[];
   projects: Project[];

@@ -1,0 +1,79 @@
+<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Jointwork Gantt V14.1 | گانت و بانک افراد</title><link rel="stylesheet" href="style.css?v=14.1-active-phase"><link rel="stylesheet" href="architecture.css?v=14.1-active-phase"></head>
+<body><div id="app">
+<header><div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="11" fill="#087c6b"/><path d="M8 10H20M13 18H28M8 26H17" stroke="#fff" stroke-width="4" stroke-linecap="round"/><circle cx="25" cy="26" r="2.9" fill="#9aefd2"/></svg><strong>گانت <span class="build-number" dir="ltr">V14.1</span></strong></div><i class="sep"></i><button id="project" data-act="project" class="plain"></button><nav class="workspace-tabs" aria-label="بخش‌های پروژه"><button type="button" id="nav-gantt" class="selected" aria-current="page">گانت</button><button type="button" id="nav-people">بانک افراد</button><button type="button" id="nav-architecture">معماری</button></nav><div class="fill"></div><button id="switch-sample" type="button" class="edge">پروژه جامع</button><button id="toggle-large-chat" type="button" class="edge" hidden>دستیار</button><div class="history"><button data-act="undo" data-i="undo-2" title="واگرد"></button><button data-act="redo" data-i="redo-2" title="انجام دوباره"></button></div><button class="out" data-act="files" data-i="download" title="خروجی و پشتیبان"><span>خروجی</span></button><button class="primary" data-act="add" data-i="plus">افزودن تسک</button></header>
+<main id="gantt-page"><section class="tools">
+<div class="cluster right">
+<button data-act="search" data-i="search" title="جست‌وجو"></button><input id="search" hidden placeholder="جست‌وجوی فعالیت…" aria-label="جست‌وجو">
+<button data-act="filter" data-i="list-filter">فیلتر</button>
+<button data-act="view" data-i="sliders-horizontal">نمایش</button><i class="sep"></i>
+<button data-act="critical" data-i="route" title="برجسته کردن مسیر بحرانی">مسیر بحرانی</button>
+<button data-act="scenario" data-i="git-branch" title="آزمایش تغییرات در یک سناریو"><span>سناریو</span></button></div>
+<div class="cluster left" dir="ltr">
+<button data-act="expand" data-i="maximize" title="تمام صفحه"></button>
+<i class="sep"></i><div class="zoom"><button data-act="zoomout" data-i="minus" title="کوچک‌نمایی (Alt + اسکرول پایین)"></button><button data-act="scale" id="scale"></button><button data-act="zoomin" data-i="plus" title="بزرگ‌نمایی (Alt + اسکرول بالا)"></button></div><button data-act="prev" data-i="chevron-left" title="بازه قبل"></button><button data-act="today">امروز</button><button data-act="next" data-i="chevron-right" title="بازه بعد"></button></div>
+</section>
+<section id="large-tools" class="large-tools" hidden aria-label="کنترل نمای پروژه بزرگ">
+ <div class="large-compact-strip">
+  <button type="button" id="large-panel-toggle" class="filter-tab" aria-expanded="false" aria-controls="large-panel" data-i="list-filter"><span>فیلترها و نمایش</span><span id="large-filter-count" hidden></span><span id="large-panel-chevron" aria-hidden="true"></span></button>
+  <button type="button" id="large-clear-short" class="large-clear-short" hidden title="پاک کردن فیلترها">پاک کردن</button>
+  <span id="large-overview"></span><span id="large-data-note" title="مدت و روابط نمونه باید توسط مدیر پروژه تأیید شوند"></span><div class="fill"></div>
+  <span id="visible-count" class="continuous-count" aria-live="polite"></span>
+ </div>
+ <div id="large-panel" hidden aria-label="فیلترها و تنظیم نمایش">
+ <div class="large-filters"><input id="large-search" placeholder="جست‌وجوی فعالیت، نام و سمت…" aria-label="جست‌وجوی پروژه بزرگ"><select id="large-section" aria-label="بخش سازمانی"></select><select id="large-unit" aria-label="واحد سازمانی"></select><select id="large-owner" aria-label="مسئول فعالیت"></select><select id="large-status" aria-label="وضعیت"><option value="">همه وضعیت‌ها</option><option value="critical">بحرانی</option><option value="late">دارای انحراف</option><option value="warn">دارای هشدار</option><option value="شروع نشده">شروع نشده</option><option value="در حال اجرا">در حال اجرا</option><option value="تکمیل شده">تکمیل شده</option></select><button id="large-reset" type="button" class="edge">پاک کردن فیلترها</button><button type="button" class="edge" data-act="advanced-filter">پیشرفته</button></div>
+ <div class="large-view-row"><div class="large-view-switch" role="group" aria-label="ساختار نمایش گانت"><button type="button" id="large-flat" aria-pressed="true">فهرست فعالیت‌ها</button><button type="button" id="large-hierarchy" aria-pressed="false">نمای گروه‌بندی</button></div><label class="large-layout-label" for="large-layout">فضای نمایش</label><select id="large-layout" aria-label="فضای نمایش جدول و گانت"><option value="auto">خودکار · خوانا</option><option value="balanced">متوازن</option><option value="chart">گانت بزرگ‌تر</option><option value="list">فقط جدول</option></select></div>
+ </div>
+ </section><div id="notice" hidden></div>
+<div id="v3-project-guide" hidden><span>نسخه V14.1 نصب شده؛ برنامه قبلی شما محفوظ است.</span><button type="button" class="edge" id="v3-open-roster">باز کردن گانت جامع (۴۱۷ فعالیت)</button></div><section id="board"><div id="rail"><div id="head"></div><div id="body"></div></div><div id="timeline"><div id="timehead"></div><div id="plot"></div></div></section>
+<footer id="foot"></footer>
+</main>
+<section id="people-page" hidden aria-label="بانک افراد و مسئولیت‌ها">
+ <div class="people-top"><div><h1>بانک افراد و مسئولیت‌ها</h1><p id="people-origin">بانک نمونه Jointwork؛ نام‌ها فرضی‌اند.</p></div><div class="people-actions"><button id="people-sample" class="edge" type="button">باز کردن پروژه جامع</button><button id="people-add" class="primary" type="button">افزودن جایگاه</button></div></div>
+ <div class="people-metrics" id="people-stats"></div>
+ <div class="people-browser">
+  <div class="people-list-area">
+   <div class="people-filters"><input id="people-search" placeholder="نام، نقش یا شرح وظیفه…" aria-label="جست‌وجوی افراد"><select id="people-section" aria-label="بخش افراد"></select><select id="people-unit" aria-label="واحد افراد"></select><button id="people-clear" type="button" class="edge">پاک کردن</button></div>
+   <div class="people-list-heading"><span>فرد / جایگاه</span><span>واحد</span><span>وظایف گانت</span></div><div id="people-list" class="people-list"></div><div class="people-paging"><span id="people-count"></span><div class="fill"></div><button id="people-prev" type="button" class="edge">قبلی</button><span id="people-page-count"></span><button id="people-next" type="button" class="edge">بعدی</button></div>
+  </div>
+  <div id="people-detail" class="people-detail" aria-label="شرح وظایف جایگاه"></div>
+ </div>
+</section>
+<section id="architecture-page" hidden aria-label="معماری و جریان اجرا">
+ <div class="flow-top"><div><h1>معماری و جریان اجرا</h1><p>برای مشاهدهٔ ورودی و خروجی واقعی، روی هر نود بزنید و اجرای موردنظر را انتخاب کنید.</p></div><div class="flow-actions"><button type="button" class="edge" id="rag-open">بررسی RAG</button><button type="button" class="edge" id="flow-chat-link">باز کردن گفتگو</button><button type="button" class="edge" id="flow-export">خروجی JSON</button><button type="button" class="edge" id="flow-clear">پاک کردن اجراها</button></div></div>
+ <div class="flow-bar"><label>اجرا <select id="flow-runs" aria-label="تاریخچه اجراها"></select></label><span id="flow-run-info"></span><span class="fill"></span><span id="flow-laya-state" class="flow-connection"></span><span id="flow-ollama-state" class="flow-connection"></span><label><input id="flow-capture" type="checkbox" checked> ثبت اجراها</label></div>
+ <div class="flow-workspace"><div class="flow-canvas-card"><div class="flow-toolbar"><button type="button" id="flow-minus" class="flow-square" aria-label="کوچک کردن">−</button><span id="flow-zoom"></span><button type="button" id="flow-plus" class="flow-square" aria-label="بزرگ کردن">+</button><button type="button" id="flow-fit">نمای کامل</button><button type="button" id="flow-reset-layout">بازنشانی چیدمان</button><span class="fill"></span><span class="flow-muted">خط سبز: مسیر اجرا · خط نقطه‌چین: مسیر ممکن</span></div><div id="flow-viewport"><div id="flow-surface"><div id="flow-stage"><svg id="flow-lines" aria-hidden="true"></svg></div></div></div></div><aside id="flow-inspector" class="flow-inspector" aria-label="ورودی و خروجی نود"></aside></div>
+ <form id="flow-question-form" class="flow-question"><input id="flow-question" placeholder="سؤال خود را برای بررسی مسیر اجرا بنویسید…" aria-label="سؤال آزمایشی" maxlength="2000" required><button id="flow-run" class="primary" type="submit">اجرای سؤال</button></form>
+</section>
+<section id="gantt-chat" aria-label="گفت‌وگو درباره گانت">
+  <div class="gchat-inner">
+    <div id="gchat-panel" class="gchat-panel" hidden>
+      <div class="gchat-panel-head"><strong>گفت‌وگو درباره گانت</strong><button type="button" id="gchat-collapse" title="جمع کردن گفتگو" aria-label="جمع کردن گفتگو"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
+      <div class="gchat-empty"><strong>دربارهٔ برنامهٔ پروژه بپرسید</strong><span>مسیر بحرانی، تأخیرها یا وضعیت فعالیت‌ها</span></div>
+      <div id="gchat-messages" role="log" aria-live="polite" aria-label="پیام‌های گفتگو"></div>
+    </div>
+    <div class="gchat-ai"><div class="gchat-ai-line"><span id="gchat-laya" class="ai-state">Laya</span><span id="gchat-ollama" class="ai-state">Ollama</span><span id="gchat-rag" class="ai-state" title="نمایهٔ اطلاعات داخلی پروژه">RAG · در حال بررسی</span><button id="gchat-check" type="button" hidden aria-label="بررسی اتصال مدل‌ها">بررسی اتصال</button></div><select id="gchat-model" aria-label="مدل محلی Ollama" hidden></select><small id="gchat-note">در حال بررسی اتصال</small></div>
+    <form id="gchat-form" class="gchat-composer">
+      <textarea id="gchat-input" aria-label="پیام خود را بنویسید" maxlength="2000" rows="1" placeholder="دربارهٔ برنامهٔ زمان‌بندی بپرسید…"></textarea>
+      <div class="gchat-actions">
+        <span class="gchat-mode"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 8h6M11 12h6M7 16h8"/></svg> دستیار گانت</span>
+        <button type="button" id="gchat-history" hidden aria-label="نمایش گفتگو" title="نمایش گفتگو"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.3 8.3 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.3 8.3 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.3 8.3 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8Z"/></svg></button>
+        <button id="gchat-send" type="submit" disabled title="ارسال پیام" aria-label="ارسال پیام"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V14.1M5 12l7-7 7 7"/></svg></button>
+      </div>
+    </form>
+  </div>
+</section>
+</div>
+<dialog id="rag-dialog" aria-labelledby="rag-title" dir="rtl">
+ <div class="rag-row"><h2 id="rag-title">بررسی بازیابی اطلاعات</h2><span class="fill"></span><button type="button" class="edge" id="rag-close">بستن</button></div>
+ <div id="rag-project"></div>
+ <div class="rag-row"><span id="rag-status" aria-live="polite">در حال بررسی…</span><span class="fill"></span><button type="button" class="edge" id="rag-retry">همگام‌سازی مجدد</button></div>
+ <progress id="rag-progress" hidden></progress><div id="rag-details"></div><div id="rag-error"></div><div id="rag-counts"></div>
+ <form id="rag-form">
+ <input id="rag-question" required maxlength="2000" aria-label="جست‌وجو در شواهد" placeholder="جست‌وجوی مستقیم در داده‌های پروژه، بدون تولید پاسخ یا تغییر گانت">
+ <select id="rag-kind" aria-label="نوع رکورد"><option value="">همه انواع</option></select>
+ <select id="rag-owner" aria-label="مسئول"><option value="">همه مسئولان</option></select>
+ <label><input id="rag-critical" type="checkbox">فقط بحرانی</label><button class="primary" id="rag-go">جست‌وجو</button></form>
+ <div id="rag-summary" aria-live="polite"></div><div id="rag-results"></div>
+</dialog>
+<dialog id="dialog"></dialog><div id="pop" hidden></div><div id="tip" hidden></div><div id="toast" role="status" hidden></div><input type="file" id="restore" accept=".json" hidden>
+<script src="icons.js?v=14.1-active-phase"></script><script src="engine.js?v=14.1-active-phase"></script><script src="roster-data.js?v=14.1-active-phase"></script><script src="roster-core.js?v=14.1-active-phase"></script><script src="assistant-core.js?v=14.1-active-phase"></script><script src="timeline-core.js?v=14.1-active-phase"></script><script src="architecture.js?v=14.1-active-phase"></script><script src="rag-ui.js?v=14.1-active-phase"></script><script src="host.js?v=14.1-jointwork"></script></body></html>

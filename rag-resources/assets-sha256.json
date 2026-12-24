@@ -1,0 +1,8 @@
+{
+  "runtime/encoder/model_int8.onnx": "4d24e2bc01a447951524466ef533e52944bf48509e6552810bcee1a2711cb02c",
+  "runtime/encoder/tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+  "runtime/tessdata/fas.traineddata": "ff6a6743a643ebd93717346ae6526aed110aad4e08ca10240279787fc567522c",
+  "runtime/tessdata/eng.traineddata": "5dc5d8d640a212c9d6184921ba103b186f50e0fed9ee716c53e6b312b400d747",
+  "runtime/knowledge.sqlite": "dabe4cfb6e480a4ce999716f0317630cbaa26cf78b1b894adc0a17256143bdbb",
+  "runtime/regulations.sqlite": "4636eff05f00708d80bd3814a789be6dd6e3bd044c5f2825b9baba6a8643ad34"
+}
