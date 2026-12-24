@@ -24,3 +24,49 @@ python scripts\index-rate-schedules.py --download
 ```
 
 فایل‌های دادهٔ حساب‌ها، آپلودها و تنظیمات اجرای محلی داخل .jointwork-data هستند. برای انتقال نسخهٔ کامل بانک دانش به سیستم دیگر، از پوشهٔ آمادهٔ Jointwork-RAG استفاده کنید.
+
+## اجرا روی سرور لینوکس با Docker
+
+فایل‌های همین شاخه (`ux/task-clarity`) را همراه با `Dockerfile`، `.dockerignore` و `compose.yaml` به سرور منتقل کنید. روی سرور Docker Engine و Docker Compose v2 لازم است.
+
+از ریشهٔ پروژه اجرا کنید:
+
+```bash
+docker compose up -d --build
+docker compose ps
+docker compose logs -f jointwork
+```
+
+سایت از طریق `http://SERVER_IP:4567` در دسترس است. برای استفادهٔ واقعی با حساب کاربری، دامنه و HTTPS را در reverse proxy تنظیم کنید، چون کوکی نشست برنامه از نوع Secure است. اگر reverse proxy روی همان سرور قرار دارد، می‌توانید `JOINTWORK_BIND_ADDRESS=127.0.0.1` را در `.env` تنظیم کنید.
+
+برای تغییر پورت، اتصال AI یا تنظیم سایر متغیرها، به‌صورت اختیاری از `.env.example` یک فایل `.env` بسازید و مقادیر لازم را اصلاح کنید. اگر از Ollama روی سرور میزبان استفاده می‌کنید، `OLLAMA_BASE_URL=http://host.docker.internal:11434` را تنظیم کنید و Ollama باید از شبکهٔ Docker قابل دسترس باشد. برای اتصال به سرویس AI دیگری، آدرس آن را در همین متغیر قرار دهید. اگر دیتابیس قبلی را منتقل می‌کنید، آدرس ذخیره‌شدهٔ AI را نیز در تنظیمات برنامه بررسی کنید.
+
+### داده‌های دائمی
+
+Compose یک Volume به نام `jointwork-data` برای دیتابیس، آپلودها و کلید نشست ایجاد می‌کند. اجرای دوبارهٔ `docker compose up -d --build` داده‌ها را حفظ می‌کند.
+
+اگر می‌خواهید حساب‌ها و اطلاعات فعلی را هم منتقل کنید، برنامهٔ مبدأ را متوقف کرده و کل پوشهٔ `.jointwork-data` را به ریشهٔ پروژه روی سرور کپی کنید. قبل از اولین اجرای سایت روی سرور، این دستورات را اجرا کنید:
+
+```bash
+docker compose build
+docker compose run --rm --no-deps --user root \
+  -v "$PWD/.jointwork-data:/migration:ro" jointwork \
+  sh -c 'cp -a /migration/. /app/.jointwork-data/ && chown -R node:node /app/.jointwork-data'
+docker compose up -d
+```
+
+اگر اطلاعات قبلی نیاز نیست، با همان دستور `docker compose up -d --build` یک دیتابیس تازه ساخته می‌شود.
+
+### بانک دانش کامل
+
+برای فعال کردن جست‌وجوی بانک دانش، پوشهٔ کامل `Jointwork-RAG` را جداگانه به سرور منتقل کنید و در فایل `.env` مسیر آن را مشخص کنید:
+
+```dotenv
+JOINTWORK_RAG_DIR=/opt/Jointwork-RAG
+```
+
+این پوشه به‌صورت فقط خواندنی در اختیار کانتینر قرار می‌گیرد. بسته‌های پایتون مخصوص ویندوز را از زیرپوشه‌های `runtime/engine` و `runtime/native` به سرور منتقل نکنید، زیرا وابستگی‌های پایتون لینوکس در Image نصب می‌شوند. فایل‌های PDF، نمایه‌های SQLite، مدل برداری و داده‌های OCR (`runtime/tessdata`) باید همراه بانک دانش کامل باشند. مخزن فعلی فقط بخشی از این منابع را دارد.
+
+### به‌روزرسانی و توقف
+
+پس از انتقال نسخهٔ جدید همین شاخه، مجدداً `docker compose up -d --build` را اجرا کنید. برای توقف سرویس از `docker compose down` استفاده کنید. از گزینهٔ `-v` هنگام توقف استفاده نکنید، زیرا Volume داده‌ها را حذف می‌کند.

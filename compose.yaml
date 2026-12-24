@@ -1,0 +1,34 @@
+services:
+  jointwork:
+    image: jointwork:ux-task-clarity
+    build:
+      context: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${JOINTWORK_BIND_ADDRESS:-0.0.0.0}:${JOINTWORK_PORT:-4567}:3000"
+    environment:
+      APP_URL: ${APP_URL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      IFC_WORKER_URL: ${IFC_WORKER_URL:-}
+      TAX_VERIFICATION_API_URL: ${TAX_VERIFICATION_API_URL:-}
+      TAX_VERIFICATION_API_KEY: ${TAX_VERIFICATION_API_KEY:-}
+      TAX_VERIFICATION_API_TOKEN: ${TAX_VERIFICATION_API_TOKEN:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-gpt-oss:20b}
+      MAX_BIM_UPLOAD_MB: ${MAX_BIM_UPLOAD_MB:-120}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - jointwork-data:/app/.jointwork-data
+      - type: bind
+        source: ${JOINTWORK_RAG_DIR:-./rag-resources}
+        target: /app/rag-resources
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  jointwork-data:
