@@ -113,6 +113,19 @@ export function ErpProcessStepper({
                 {step.subtitle && (
                   <div className="text-[11px] text-slate-500 mt-0.5 truncate">{step.subtitle}</div>
                 )}
+                <div className="mt-1">
+                  <span
+                    className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                      isCompleted
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : isCurrent
+                          ? 'bg-[#CCF0EB] text-[#0B5D56]'
+                          : 'bg-slate-200/70 text-slate-500'
+                    }`}
+                  >
+                    {isCompleted ? 'انجام‌شده' : isCurrent ? 'مرحلهٔ فعلی' : 'در انتظار'}
+                  </span>
+                </div>
               </div>
             </div>
           );

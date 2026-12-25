@@ -3,8 +3,9 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { UserPlus, Award, Shield, Users } from 'lucide-react';
+import { UserPlus, Award, Shield, Users, FileSpreadsheet } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
+import { TeamExcelImportModal } from '@/components/TeamExcelImportModal';
 import { EmptyState, PageHeader } from '@/components/ui/JointworkPrimitives';
 import { PROJECT_ROLE_LABELS } from '@/lib/rbac';
 import { getTeamParty, rolesForParty } from '@/lib/projectOrganization';
@@ -18,6 +19,7 @@ export default function TeamsAndMembersPage() {
   const router = useRouter();
   const [showEmpty, setShowEmpty] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
 
   const activeProjectId = state?.projects.find(p => p.id === selectedProjectId)?.id || state?.projects[0]?.id || '';
 
@@ -76,6 +78,14 @@ export default function TeamsAndMembersPage() {
               <UserPlus className="w-4 h-4" />
               <span>افزودن یا ویرایش همکار</span>
             </Link>
+            <button
+              type="button"
+              onClick={() => setExcelImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#99DDD6] bg-[#E6F6F3] text-[#0B5D56] text-sm font-medium hover:bg-[#d2f0ea]"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>ورود با اکسل</span>
+            </button>
             <Link
               href={"/teams/skills?projectId=" + activeProjectId}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -229,6 +239,13 @@ export default function TeamsAndMembersPage() {
           })}
         </div>
       )}
+
+      <TeamExcelImportModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        projectId={activeProjectId}
+        projectTitle={state.projects.find((p) => p.id === activeProjectId)?.title}
+      />
     </div>
   );
 }

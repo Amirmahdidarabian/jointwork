@@ -107,6 +107,86 @@ const STAGE_BADGE_META: Record<
   },
 };
 
+const SPECIALTY_RULES: Array<{ taskRe: RegExp; userRe: RegExp; bonus: number }> = [
+  { taskRe: /\bbim\b|رویت|مدل\s*سازی|مدلسازی|\bifc\b/i, userRe: /\bbim\b|مدل/i, bonus: 45 },
+  { taskRe: /تدارکات|خرید|استعلام\s*قیمت|مناقصه|مصالح|سفارش/i, userRe: /تدارکات|خرید|تأمین|تامین/i, bonus: 45 },
+  {
+    taskRe: /کنترل\s*پروژه|زمان\s*بندی|زمانبندی|گانت|برنامه\s*ریزی|\bcpm\b|متره|برآورد|صورت\s*وضعیت|هزینه|بودجه/i,
+    userRe: /کنترل\s*پروژه|برنامه\s*ریز|مترور|برآورد|هزینه|بودجه/i,
+    bonus: 45,
+  },
+  { taskRe: /قرارداد|حقوقی|موافقت\s*نامه|ادعا/i, userRe: /قرارداد|حقوقی|پیمان/i, bonus: 45 },
+  { taskRe: /ژئوتکنیک|آزمایش\s*خاک|مکانیک\s*خاک|پایدارسازی/i, userRe: /ژئوتکنیک|خاک/i, bonus: 45 },
+  { taskRe: /نقشه\s*بردار|توپوگرافی|ازبیلت|برداشت\s*وضع/i, userRe: /نقشه\s*بردار|اجرای\s*عمران|عمران/i, bonus: 35 },
+  { taskRe: /سازه|اسکلت|بتن|آرماتور|فونداسیون|پی\b|محاسبات\s*سازه/i, userRe: /سازه|محاسب/i, bonus: 40 },
+  { taskRe: /اجرا|کارگاه|گودبرداری|تجهیز\s*کارگاه/i, userRe: /اجرا|کارگاه|عمران/i, bonus: 35 },
+  {
+    taskRe: /معمار|ضوابط\s*شهرسازی|طرح\s*تفصیلی|دستور\s*نقشه|پلان|نما|چیدمان|طراحی\s*معماری/i,
+    userRe: /معمار|طراحی/i,
+    bonus: 35,
+  },
+  {
+    taskRe: /مکانیک|تأسیسات\s*مکانیکی|تاسیسات|موتورخانه|لوله|تهویه|اطفا|آتش\s*نشانی|چیلر/i,
+    userRe: /مکانیک|تأسیسات|تاسیسات/i,
+    bonus: 40,
+  },
+  {
+    taskRe: /برق|الکتریک|تابلو|کابل|روشنایی|اعلام\s*حریق|\bbms\b|جریان\s*ضعیف|ارتینگ/i,
+    userRe: /برق|الکتریک|جریان\s*ضعیف|\bbms\b/i,
+    bonus: 40,
+  },
+  { taskRe: /بازرسی|کنترل\s*کیفیت|آزمون|تضمین\s*کیفیت|نظارت/i, userRe: /کیفیت|بازرس|ناظر/i, bonus: 30 },
+];
+
+interface MemberRoleMeta {
+  projectRole?: string;
+  positionTitle?: string;
+  teamDiscipline?: DisciplineKey;
+}
+
+function pickBestAssigneeId(
+  task: { title: string; description: string; workPackage: string; discipline: DisciplineKey },
+  members: User[],
+  metaByUserId: Map<string, MemberRoleMeta>,
+  assignedCounts: Map<string, number>
+): string {
+  if (members.length === 0) return '';
+  if (members.length === 1) return members[0].id;
+
+  const taskText = `${task.title} ${task.workPackage} ${task.description}`;
+  let bestId = members[0].id;
+  let bestScore = -Infinity;
+
+  for (const user of members) {
+    const meta = metaByUserId.get(user.id);
+    const userRoleText = `${user.jobTitle || ''} ${meta?.positionTitle || ''}`;
+    let score = 0;
+
+    if (user.primaryDiscipline === task.discipline) score += 25;
+    if (meta?.teamDiscipline === task.discipline) score += 15;
+
+    for (const rule of SPECIALTY_RULES) {
+      if (rule.taskRe.test(taskText) && rule.userRe.test(userRoleText)) {
+        score += rule.bonus;
+      }
+    }
+
+    if (meta?.projectRole === 'client' || meta?.projectRole === 'partner') score -= 60;
+    else if (meta?.projectRole === 'project_manager') score -= 22;
+    else if (meta?.projectRole === 'team_lead') score += 4;
+
+    const alreadyAssigned = assignedCounts.get(user.id) ?? 0;
+    score -= alreadyAssigned * 6;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = user.id;
+    }
+  }
+
+  return bestId;
+}
+
 export function PhaseAiSuggestModal(props: {
   open: boolean;
   onClose: () => void;
@@ -121,7 +201,7 @@ export function PhaseAiSuggestModal(props: {
   onCommitted: () => Promise<void>;
 }) {
   const { open, onClose, project, phase, members, onCommitted } = props;
-  const { apiFetch, showToast } = useJointwork();
+  const { state, apiFetch, showToast } = useJointwork();
 
   const detectedStage = useMemo(
     () => (phase ? detectPhaseStage(phase.title, phase.stageKey) : 'execution'),
@@ -129,7 +209,23 @@ export function PhaseAiSuggestModal(props: {
   );
   const isExecution = detectedStage === 'execution';
 
-  const defaultAssigneeId = members[0]?.id || '';
+  const memberMetaByUserId = useMemo(() => {
+    const map = new Map<string, MemberRoleMeta>();
+    if (!state) return map;
+    const teamById = new Map(
+      state.teams.filter((t) => t.projectId === project.id).map((t) => [t.id, t])
+    );
+    for (const m of state.memberships) {
+      if (m.projectId !== project.id) continue;
+      const team = teamById.get(m.teamId);
+      map.set(m.userId, {
+        projectRole: m.projectRole,
+        positionTitle: m.positionTitle,
+        teamDiscipline: team?.discipline,
+      });
+    }
+    return map;
+  }, [state, project.id]);
 
   const recommendedWpIds = useMemo(
     () => getRecommendedExecutionWorkPackageIds(project.projectType, project.description),
@@ -196,21 +292,40 @@ export function PhaseAiSuggestModal(props: {
             modelName: json.modelName || 'مدل لوکال',
           });
         }
-        const incoming = (json.tasks ?? []).map((t) => ({
-          draftId: nextDraftId(),
-          included: true,
-          title: t.title,
-          description: t.description || '',
-          discipline: t.discipline || 'civil',
-          priority: t.priority || 'medium',
-          durationDays: Math.max(1, Number(t.durationDays) || 4),
-          estimatedHours: Math.max(4, Number(t.estimatedHours) || (Number(t.durationDays) || 4) * 8),
-          workPackage: t.workPackage || targetPhase.title,
-          standardRef: t.standardRef || 'ضابطه ۸۵۵ / نشریه ۵۵',
-          assigneeId: defaultAssigneeId,
-          subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
-          predecessorIndex: t.predecessorIndex ?? null,
-        }));
+        const assignedCounts = new Map<string, number>();
+        const incoming = (json.tasks ?? []).map((t) => {
+          const discipline = t.discipline || 'civil';
+          const workPackage = t.workPackage || targetPhase.title;
+          const assigneeId = pickBestAssigneeId(
+            {
+              title: t.title,
+              description: t.description || '',
+              workPackage,
+              discipline,
+            },
+            members,
+            memberMetaByUserId,
+            assignedCounts
+          );
+          if (assigneeId) {
+            assignedCounts.set(assigneeId, (assignedCounts.get(assigneeId) ?? 0) + 1);
+          }
+          return {
+            draftId: nextDraftId(),
+            included: true,
+            title: t.title,
+            description: t.description || '',
+            discipline,
+            priority: t.priority || 'medium',
+            durationDays: Math.max(1, Number(t.durationDays) || 4),
+            estimatedHours: Math.max(4, Number(t.estimatedHours) || (Number(t.durationDays) || 4) * 8),
+            workPackage,
+            standardRef: t.standardRef || 'ضابطه ۸۵۵ / نشریه ۵۵',
+            assigneeId,
+            subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
+            predecessorIndex: t.predecessorIndex ?? null,
+          };
+        });
         setDrafts(incoming);
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -223,7 +338,7 @@ export function PhaseAiSuggestModal(props: {
         }
       }
     },
-    [apiFetch, defaultAssigneeId, project.id]
+    [apiFetch, memberMetaByUserId, members, project.id]
   );
 
   // Auto-generate when modal opens for a phase (Strict-Mode safe: only mark fetched once timer fires)
@@ -269,7 +384,29 @@ export function PhaseAiSuggestModal(props: {
         if (d.draftId !== draftId) return d;
         const next = { ...d, ...patch };
         if (patch.durationDays !== undefined) {
-          next.estimatedHours = Math.max(4, next.durationDays * 8);
+          next.estimatedHours = Math.max(4, patch.durationDays * 8);
+        }
+        if (patch.discipline !== undefined && patch.assigneeId === undefined) {
+          const currentUser = members.find((u) => u.id === d.assigneeId);
+          if (!currentUser || currentUser.primaryDiscipline !== patch.discipline) {
+            const assignedCounts = new Map<string, number>();
+            for (const other of prev) {
+              if (other.draftId !== draftId && other.assigneeId) {
+                assignedCounts.set(other.assigneeId, (assignedCounts.get(other.assigneeId) ?? 0) + 1);
+              }
+            }
+            next.assigneeId = pickBestAssigneeId(
+              {
+                title: next.title,
+                description: next.description,
+                workPackage: next.workPackage,
+                discipline: patch.discipline,
+              },
+              members,
+              memberMetaByUserId,
+              assignedCounts
+            );
+          }
         }
         return next;
       })
@@ -298,7 +435,25 @@ export function PhaseAiSuggestModal(props: {
         estimatedHours: 32,
         workPackage: defaultWp,
         standardRef: isExecution ? 'نشریه ۵۵' : 'ضابطه ۸۵۵',
-        assigneeId: defaultAssigneeId,
+        assigneeId: pickBestAssigneeId(
+          {
+            title: '',
+            description: '',
+            workPackage: defaultWp,
+            discipline: isExecution ? 'civil' : 'architecture',
+          },
+          members,
+          memberMetaByUserId,
+          new Map(
+            drafts.reduce<Array<[string, number]>>((acc, d) => {
+              if (!d.assigneeId) return acc;
+              const found = acc.find(([k]) => k === d.assigneeId);
+              if (found) found[1] += 1;
+              else acc.push([d.assigneeId, 1]);
+              return acc;
+            }, [])
+          )
+        ),
         subtasks: [],
         predecessorIndex: prev.length > 0 ? prev.length - 1 : null,
       },
@@ -361,7 +516,20 @@ export function PhaseAiSuggestModal(props: {
             estimatedHours: Math.max(4, Math.round(Number(d.estimatedHours) || 24)),
             workPackage: d.workPackage.trim() || undefined,
             standardRef: d.standardRef.trim() || undefined,
-            assigneeId: d.assigneeId || defaultAssigneeId || undefined,
+            assigneeId:
+              d.assigneeId ||
+              pickBestAssigneeId(
+                {
+                  title: d.title,
+                  description: d.description,
+                  workPackage: d.workPackage,
+                  discipline: d.discipline,
+                },
+                members,
+                memberMetaByUserId,
+                new Map()
+              ) ||
+              undefined,
             subtasks: d.subtasks.map((s) => s.trim()).filter(Boolean),
             predecessorIndex: idx > 0 ? idx - 1 : null,
           })),
