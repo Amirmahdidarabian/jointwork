@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { mutateDatabase, readDatabase } from '@/lib/db';
+import { mutateDatabase, readDatabaseAsync } from '@/lib/db';
 import {
   buildLogoutCookieHeader,
   buildSessionCookieHeader,
@@ -10,7 +10,7 @@ import {
 } from '@/lib/auth';
 
 export async function GET(req: NextRequest) {
-  const db = readDatabase();
+  const db = await readDatabaseAsync();
   const hasAnyUsers = db.users.some((u) => Boolean(u.passwordHash));
   const existing = getAuthenticatedUser(req, db);
 
@@ -38,7 +38,7 @@ export async function DELETE(req: NextRequest) {
   if (!verifyMutationOrigin(req)) {
     return NextResponse.json({ error: 'درخواست نامعتبر از مبدأ غیرمجاز.' }, { status: 403 });
   }
-  const existing = getAuthenticatedUser(req);
+  const existing = getAuthenticatedUser(req, await readDatabaseAsync());
   if (existing) {
     await mutateDatabase((db) => {
       const target = db.users.find((u) => u.id === existing.id);

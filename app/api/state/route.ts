@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { isPortalRole } from '@/lib/projectOrganization';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, sanitizeUser, sanitizeUserForPeer } from '@/lib/auth';
@@ -22,7 +23,7 @@ import {
 import type { ChatMessage, ProjectRole, ScheduleConflict } from '@/lib/types';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { mutateDatabase } from '@/lib/db';
 import {
@@ -10,7 +11,7 @@ import {
 } from '@/lib/auth';
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }

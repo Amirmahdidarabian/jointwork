@@ -1,10 +1,11 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
 import { visibleNotifications } from '@/lib/rbac';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
@@ -13,7 +14,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }

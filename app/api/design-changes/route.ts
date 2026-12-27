@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { canExecuteTask, canReadVersion } from '@/lib/rbac';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
@@ -94,8 +95,8 @@ function listCase(
   return items;
 }
 
-export function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+export async function GET(req: NextRequest) {
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   try {
     const projectId = req.nextUrl.searchParams.get('projectId') || '';
@@ -135,7 +136,7 @@ export function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   try {
     const body = await req.json().catch(() => null);

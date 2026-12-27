@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAuth } from '@/lib/auth';
@@ -15,7 +16,7 @@ const schema = z.object({
 type Reference = {id:string;group:number;pages:number;title:string};
 
 export async function GET(req:NextRequest) {
-  const auth=requireAuth(req);
+  const auth=requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) return failure(auth.errorMessage,auth.errorStatus);
   const params=req.nextUrl.searchParams;
   try {
@@ -46,7 +47,7 @@ export async function GET(req:NextRequest) {
 }
 
 export async function POST(req:NextRequest) {
-  const auth=requireAuth(req);
+  const auth=requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) return failure(auth.errorMessage,auth.errorStatus);
   const parsed=schema.safeParse(await req.json().catch(()=>null));
   if (!parsed.success) return failure('پرسش باید بین ۲ و ۲۶۰ حرف باشد.');

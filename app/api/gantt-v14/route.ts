@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
@@ -57,7 +58,7 @@ async function retrieve(plan:V14Plan,q:string,filters:Record<string,unknown>={})
 
 export async function GET(req:NextRequest){
  const id=req.nextUrl.searchParams.get('projectId')||'';
- const auth=requireProjectAccess(req,id,'view_project');
+ const auth=requireProjectAccess(req,id,'view_project', await readDatabaseAsync());
  if('errorStatus' in auth)return error(auth.errorMessage,auth.errorStatus);
  try{
   const {plan,revision}=readV14(auth.db,id);
@@ -74,7 +75,7 @@ export async function GET(req:NextRequest){
 
 export async function POST(req:NextRequest){
  const id=req.nextUrl.searchParams.get('projectId')||'';
- const auth=requireProjectAccess(req,id,'view_project');
+ const auth=requireProjectAccess(req,id,'view_project', await readDatabaseAsync());
  if('errorStatus' in auth)return error(auth.errorMessage,auth.errorStatus);
  try{
   if(Number(req.headers.get('content-length')||0)>8_000_000)return error('حجم برنامه بیش از حد مجاز است.',413);

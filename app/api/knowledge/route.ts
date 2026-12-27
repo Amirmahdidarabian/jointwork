@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest,NextResponse } from 'next/server';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -21,7 +22,7 @@ const schema=z.discriminatedUnion('action',[
     kind:z.enum(['','help','form','wbs','guide','document','pending','project']).default(''),projectId:ref.optional(),date:z.string().date().optional(),summarize:z.boolean().optional(),area:z.custom<Area>(v=>typeof v==='string' && Object.hasOwn(areas,v)).optional()})
 ]);
 export async function GET(req:NextRequest){
-  const auth=requireAuth(req);
+  const auth=requireAuth(req, await readDatabaseAsync());
   if('errorStatus' in auth)return fail(auth.errorMessage,auth.errorStatus);
   const key=req.nextUrl.searchParams.get('file');
   try{
@@ -40,7 +41,7 @@ export async function GET(req:NextRequest){
   }catch{return fail('بستهٔ دانش محلی در دسترس نیست.',503);}
 }
 export async function POST(req:NextRequest){
-  const auth=requireAuth(req);
+  const auth=requireAuth(req, await readDatabaseAsync());
   if('errorStatus' in auth)return fail(auth.errorMessage,auth.errorStatus);
   const res=schema.safeParse(await req.json().catch(()=>null));
   if(!res.success)return fail('پرسش، شماره صفحه یا تاریخ را بررسی کنید.');

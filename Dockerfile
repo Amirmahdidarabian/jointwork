@@ -19,7 +19,7 @@ ENV NODE_ENV=production \
 
 # Linux-native dependencies for PDF extraction, OCR and semantic knowledge search.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv libgomp1 libtesseract5 liblept5 \
+    && apt-get install -y --no-install-recommends tar python3 python3-venv libgomp1 libtesseract5 liblept5 \
     && python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir pymupdf tesserocr numpy onnxruntime tokenizers \
     && /opt/venv/bin/python -I -c "import pymupdf, tesserocr, numpy, onnxruntime, tokenizers" \
@@ -31,6 +31,8 @@ COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build --chown=node:node /app/rag-resources ./rag-resources
 RUN mkdir -p .jointwork-data .next/cache && chown -R node:node .jointwork-data .next/cache
 
+COPY ops/storage.cjs ./ops/storage.cjs
+RUN node -e "require('pg')"
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import fs from 'node:fs';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
@@ -131,7 +132,7 @@ export async function POST(req: NextRequest) {
 
   // Multipart: upload IFC model OR import XLSX/CSV Schedule of Rates
   if (contentType.includes('multipart/form-data')) {
-    const auth = requireAuth(req);
+    const auth = requireAuth(req, await readDatabaseAsync());
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
@@ -715,7 +716,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'پروژه و نوع عملیات BIM الزامی است.' }, { status: 400 });
   }
 
-  const access = requireProjectAccess(req, body.projectId, 'manage_bim');
+  const access = requireProjectAccess(req, body.projectId, 'manage_bim', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'شناسه پروژه و فعالیت الزامی است.' }, { status: 400 });
   }
 
-  const access = requireProjectAccess(req, body.projectId, 'view_activity_logs');
+  const access = requireProjectAccess(req, body.projectId, 'view_activity_logs', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }

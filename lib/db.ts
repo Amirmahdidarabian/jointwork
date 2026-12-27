@@ -1,3 +1,4 @@
+import { postgresEnabled, readPostgres, updatePostgres } from './postgres';
 import { organizationTeams } from './projectOrganization';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -448,7 +449,14 @@ export function readDatabaseFromFile(dbPath: string, uploadsDir?: string): Datab
   });
 }
 
+export async function readDatabaseAsync(): Promise<DatabaseState> {
+  if (!postgresEnabled()) return readDatabase();
+  ensureStorageDirs();
+  return hydrateMissingCollections(await readPostgres()).state;
+}
+
 export function readDatabase(): DatabaseState {
+  if (postgresEnabled()) throw new Error('Use readDatabaseAsync in PostgreSQL mode');
   ensureStorageDirs();
   return readDatabaseFromFile(DB_PATH, UPLOADS_DIR);
 }
@@ -497,6 +505,15 @@ export function mutateDatabase<T>(fn: (db: DatabaseState) => T | Promise<T>): Pr
   const prev = globalForLocks.__jwDbQueue ?? Promise.resolve();
   const next = prev.then(async () => {
     ensureStorageDirs();
+    if (postgresEnabled()) {
+      return updatePostgres(async raw => {
+        const { state } = hydrateMissingCollections(raw);
+        captureSchedule(state);
+        const result = await fn(state);
+        captureSchedule(state);
+        return { state, result };
+      });
+    }
     return withFileLock(LOCK_PATH, async () => {
       const db = readDatabase();
       captureSchedule(db);

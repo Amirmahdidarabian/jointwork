@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import fs from 'node:fs';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
@@ -30,7 +31,7 @@ const ALLOWED_AUDIO_EXTS: Record<string, string> = {
 };
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
@@ -99,7 +100,7 @@ export async function POST(req: NextRequest) {
   const contentType = req.headers.get('content-type') || '';
 
   if (contentType.includes('multipart/form-data')) {
-    const auth = requireAuth(req);
+    const auth = requireAuth(req, await readDatabaseAsync());
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
@@ -250,7 +251,7 @@ export async function POST(req: NextRequest) {
   if (!body.projectId) {
     return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
   }
-  const access = requireProjectAccess(req, body.projectId, 'view_project');
+  const access = requireProjectAccess(req, body.projectId, 'view_project', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }

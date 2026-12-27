@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
@@ -130,7 +131,7 @@ function parseCsvRows(text: string): string[][] {
 const AVATAR_COLORS = ['#0E7C7B', '#2563EB', '#7C3AED', '#0F766E', '#D97706', '#0284C7', '#059669'];
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
@@ -156,8 +157,8 @@ export async function POST(req: NextRequest) {
   const file = form.get('file');
 
   const access = projectId
-    ? requireProjectAccess(req, projectId, 'manage_members')
-    : requireAuth(req);
+    ? requireProjectAccess(req, projectId, 'manage_members', await readDatabaseAsync())
+    : requireAuth(req, await readDatabaseAsync());
 
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });

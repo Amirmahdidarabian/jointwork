@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import {
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest) {
   const contentType = req.headers.get('content-type') || '';
 
   if (contentType.includes('multipart/form-data')) {
-    const auth = requireAuth(req);
+    const auth = requireAuth(req, await readDatabaseAsync());
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
@@ -231,7 +232,7 @@ export async function POST(req: NextRequest) {
     name?: string;
   };
   if (body.action === 'scope_version' && body.projectId) {
-    const access = requireProjectAccess(req, body.projectId, 'manage_files');
+    const access = requireProjectAccess(req, body.projectId, 'manage_files', await readDatabaseAsync());
     if ('errorStatus' in access) return NextResponse.json({error:access.errorMessage}, {status:access.errorStatus});
     const ok = await mutateDatabase(db => {
       const entry = db.files.find(f => f.projectId === body.projectId && f.id === body.fileId)?.versions.find(v => v.version === body.version);
@@ -244,7 +245,7 @@ export async function POST(req: NextRequest) {
     return ok ? NextResponse.json({ok}) : NextResponse.json({error:'نسخه یا فعالیت معتبر نیست.'}, {status:400});
   }
   if (body.action === 'create_folder' && body.projectId && body.name?.trim()) {
-    const access = requireProjectAccess(req, body.projectId, 'manage_files');
+    const access = requireProjectAccess(req, body.projectId, 'manage_files', await readDatabaseAsync());
     if ('errorStatus' in access) {
       return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
     }

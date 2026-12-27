@@ -3,6 +3,7 @@ import type {NextConfig} from 'next';
 const nextConfig: NextConfig = {
   distDir: process.env.JOINTWORK_NEXT_DIST_DIR || '.next',
   output: process.env.JOINTWORK_DOCKER_BUILD === '1' ? 'standalone' : undefined,
+  serverExternalPackages: ['pg'],
   reactStrictMode: true,
   eslint: {
     ignoreDuringBuilds: true,

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { canExecuteTask } from '@/lib/rbac';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   if (!projectId) {
     return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
   }
-  const access = requireProjectAccess(req, projectId, 'view_project');
+  const access = requireProjectAccess(req, projectId, 'view_project', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
@@ -88,7 +89,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
   }
 
-  const access = requireProjectAccess(req, body.projectId, 'assign_tasks');
+  const access = requireProjectAccess(req, body.projectId, 'assign_tasks', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
@@ -429,7 +430,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: 'شناسه کار و پروژه الزامی است.' }, { status: 400 });
   }
 
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }

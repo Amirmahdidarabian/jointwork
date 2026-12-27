@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
-import { openUploadedFileStream, readDatabase } from '@/lib/db';
+import { openUploadedFileStream, readDatabaseAsync } from '@/lib/db';
 import { parseByteRangeHeader } from '@/lib/httpRange';
 import { hasProjectPermission } from '@/lib/rbac';
 
@@ -34,7 +34,7 @@ export async function GET(
   context: { params: Promise<{ audioId: string }> }
 ) {
   const { audioId } = await context.params;
-  const db = readDatabase();
+  const db = await readDatabaseAsync();
 
   const auth = requireAuth(req, db);
   if ('errorStatus' in auth) {

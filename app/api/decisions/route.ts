@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { canExecuteTask } from '@/lib/rbac';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'پروژه، عنوان و دلیل تصمیم/تغییر الزامی است.' }, { status: 400 });
   }
 
-  const access = requireProjectAccess(req, body.projectId, 'view_project');
+  const access = requireProjectAccess(req, body.projectId, 'view_project', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
@@ -109,7 +110,7 @@ export async function PATCH(req: NextRequest) {
   const access = requireProjectAccess(
     req,
     body.projectId,
-    isReview ? 'approve_changes' : 'view_project'
+    isReview ? 'approve_changes' : 'view_project', await readDatabaseAsync()
   );
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });

@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { getTeamParty, isPortalRole, rolesForParty } from '@/lib/projectOrganization';
 import { createProjectInvitation } from '@/lib/projectInvitations';
 import { NextRequest, NextResponse } from 'next/server';
@@ -62,9 +63,9 @@ export async function POST(req: NextRequest) {
   // Allow adding/editing people-bank contacts even before creating a first project
   const access =
     !projectId && body.action === 'upsert_user'
-      ? requireAuth(req)
+      ? requireAuth(req, await readDatabaseAsync())
       : projectId
-        ? requireProjectAccess(req, projectId, requiredPerm)
+        ? requireProjectAccess(req, projectId, requiredPerm, await readDatabaseAsync())
         : { errorStatus: 400, errorMessage: 'شناسه پروژه الزامی است.' };
 
   if ('errorStatus' in access) {

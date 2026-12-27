@@ -1,0 +1,97 @@
+services:
+  jointwork:
+    image: jointwork:pg-v1
+    environment:
+      JW_STORAGE: postgres
+      JW_PG_HOST: jw-primary
+    secrets: [jw_app]
+    networks: [default, jw-main-net]
+    depends_on:
+      jw-primary:
+        condition: service_healthy
+
+  jw-primary:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    networks: [jw-main-net]
+    environment:
+      POSTGRES_DB: jointwork
+      POSTGRES_USER: jw_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/jw_owner
+    secrets: [jw_owner]
+    volumes:
+      - jw-main-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "jw_owner", "-d", "jointwork"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  jw-backup:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    networks: [jw-archive-net]
+    environment:
+      POSTGRES_DB: jointwork
+      POSTGRES_USER: jw_archive
+      POSTGRES_PASSWORD_FILE: /run/secrets/jw_archive
+    secrets: [jw_archive]
+    volumes:
+      - jw-archive-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "jw_archive", "-d", "jointwork"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  jw-import:
+    profiles: [maintenance]
+    image: jointwork:pg-v1
+    networks: [jw-main-net]
+    secrets: [jw_owner, jw_app]
+    volumes:
+      - jointwork-data:/app/.jointwork-data:ro
+    command: ["node", "ops/storage.cjs", "migrate"]
+
+  jw-scheduler:
+    image: jointwork:pg-v1
+    restart: unless-stopped
+    init: true
+    networks: [jw-main-net, jw-archive-net]
+    secrets: [jw_app, jw_archive]
+    volumes:
+      - jointwork-data:/app/.jointwork-data:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          if node ops/storage.cjs backup; then
+            touch /tmp/last-backup
+            sleep 86400
+          else
+            sleep 300
+          fi
+        done
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/last-backup -mmin -1500 | grep -q last-backup"]
+      interval: 5m
+      timeout: 5s
+      retries: 2
+
+volumes:
+  jw-main-data:
+  jw-archive-data:
+
+networks:
+  jw-main-net:
+    internal: true
+  jw-archive-net:
+    internal: true
+
+secrets:
+  jw_owner:
+    file: /root/jointwork-pg/owner
+  jw_app:
+    file: /root/jointwork-pg/app
+  jw_archive:
+    file: /root/jointwork-pg/archive

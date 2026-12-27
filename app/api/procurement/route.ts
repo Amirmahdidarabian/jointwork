@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
 import {
@@ -44,7 +45,7 @@ export async function POST(req: NextRequest) {
 
   // Multipart upload for invoice attachment (PDF/JPG/PNG) or manual verification evidence
   if (contentType.includes('multipart/form-data')) {
-    const auth = requireAuth(req);
+    const auth = requireAuth(req, await readDatabaseAsync());
     if ('errorStatus' in auth) {
       return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
     }
@@ -330,7 +331,7 @@ export async function POST(req: NextRequest) {
   const access = requireProjectAccess(
     req,
     body.projectId,
-    needsVerifyPerm ? 'verify_invoices' : 'manage_procurement'
+    needsVerifyPerm ? 'verify_invoices' : 'manage_procurement', await readDatabaseAsync()
   );
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });

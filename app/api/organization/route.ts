@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
 import { mutateDatabase } from '@/lib/db';
@@ -12,7 +13,7 @@ export async function POST(req: NextRequest) {
   if (!party || typeof body?.projectId !== 'string' || typeof body.name !== 'string' || !body.name.trim()) {
     return NextResponse.json({ error: 'پروژه، طرف پروژه و نام تیم را مشخص کنید.' }, { status: 400 });
   }
-  const access = requireProjectAccess(req, body.projectId, 'manage_members');
+  const access = requireProjectAccess(req, body.projectId, 'manage_members', await readDatabaseAsync());
   if ('errorStatus' in access) return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   const discipline: DisciplineKey = body.discipline === 'civil' || body.discipline === 'mep' || body.discipline === 'electrical'
     ? body.discipline : 'architecture';

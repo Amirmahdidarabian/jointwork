@@ -1,3 +1,4 @@
+import { readDatabaseAsync } from '@/lib/db';
 import { organizationTeams, ORGANIZATION_UNITS, rolesForParty } from '@/lib/projectOrganization';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireProjectAccess } from '@/lib/auth';
@@ -17,7 +18,7 @@ const VALID_PROJECT_STATUSES: ProjectStatus[] = [
 ];
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = requireAuth(req, await readDatabaseAsync());
   if ('errorStatus' in auth) {
     return NextResponse.json({ error: auth.errorMessage }, { status: auth.errorStatus });
   }
@@ -286,7 +287,7 @@ export async function PATCH(req: NextRequest) {
   }
 
   const projectId = body.id;
-  const access = requireProjectAccess(req, projectId, 'manage_roles');
+  const access = requireProjectAccess(req, projectId, 'manage_roles', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }
@@ -348,7 +349,7 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: 'شناسه پروژه الزامی است.' }, { status: 400 });
   }
 
-  const access = requireProjectAccess(req, projectId, 'manage_roles');
+  const access = requireProjectAccess(req, projectId, 'manage_roles', await readDatabaseAsync());
   if ('errorStatus' in access) {
     return NextResponse.json({ error: access.errorMessage }, { status: access.errorStatus });
   }

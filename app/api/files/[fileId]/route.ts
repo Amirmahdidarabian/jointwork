@@ -2,7 +2,7 @@ import { canReadVersion } from '@/lib/rbac';
 import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireProjectAccess } from '@/lib/auth';
-import { openUploadedFileStream, readDatabase } from '@/lib/db';
+import { openUploadedFileStream, readDatabaseAsync } from '@/lib/db';
 
 const SAFE_INLINE_BY_EXT: Record<string, string> = {
   pdf: 'application/pdf',
@@ -18,7 +18,7 @@ export async function GET(
   context: { params: Promise<{ fileId: string }> }
 ) {
   const { fileId } = await context.params;
-  const db = readDatabase();
+  const db = await readDatabaseAsync();
   const file = db.files.find((f) => f.id === fileId);
   if (!file) {
     return NextResponse.json({ error: 'فایل مورد نظر یافت نشد.' }, { status: 404 });
