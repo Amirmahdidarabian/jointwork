@@ -39,6 +39,15 @@
   const container=window.frameElement;
   if(!container?.ganttRequest)throw Error('برای نمایش گانت، آن را از داخل صفحهٔ پروژه باز کنید.');
   const request=(action,options)=>container.ganttRequest(action,options);
+     const files=['icons.js', 'engine.js', 'roster-data.js', 'roster-core.js', 'assistant-core.js', 'timeline-core.js', 'architecture.js', 'rag-ui.js'];
+  // Fetch in parallel while the project loads. Execution still follows dependency order.
+  for(const file of [...files,'app.js']){
+   const hint=document.createElement('link');
+   hint.rel='preload';
+   hint.as='script';
+   hint.href=file+'?v=boot2';
+   document.head.appendChild(hint);
+  }
   const response=await request('load',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout?.(45000)});
   if(!response.headers.get('content-type')?.includes('application/json'))throw Error('پاسخ نامعتبر از سرور گانت · HTTP '+response.status);
   const initial=await response.json();
@@ -69,7 +78,6 @@
   const capture=event=>{failure=event.message+' · '+event.filename.split('/').pop()+' · '+event.lineno};
   window.addEventListener('error',capture);
   try{
-   const files=['icons.js', 'engine.js', 'roster-data.js', 'roster-core.js', 'assistant-core.js', 'timeline-core.js', 'architecture.js', 'rag-ui.js'];
    for(const file of files){
     await loadScript(file);
     if(failure)throw Error(failure);

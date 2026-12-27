@@ -53,7 +53,7 @@ export default function ProjectGanttPage(){
    <ProjectSubNav projectId={id}/>
    <Link className="text-teal-800 font-medium shrink-0" href={'/approvals?projectId='+encodeURIComponent(id)}>تغییرات در انتظار</Link>
   </div>
-  <iframe ref={attach} key={id} title={'گانت '+project.title} src={'/gantt-v14/index.html?v=boot2&projectId='+encodeURIComponent(id)}
+  <iframe ref={attach} key={id} title={'گانت '+project.title} src={'/gantt-v14/index.html?v=fast3&projectId='+encodeURIComponent(id)}
     className={expanded?'fixed inset-0 z-[100] h-dvh w-full bg-white':'block w-full border border-slate-200 rounded-lg bg-white h-[65dvh]'}/>
  </div>;
 }
