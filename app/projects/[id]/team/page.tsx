@@ -17,8 +17,10 @@ import {
   Award,
   X,
   Plus,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useJointwork } from '@/components/JointworkProvider';
+import { TeamExcelImportModal } from '@/components/TeamExcelImportModal';
 import {
   PageHeader,
   ProjectSubNav,
@@ -64,6 +66,7 @@ export default function ProjectTeamPage() {
 
   // Shared add/edit person modal
   const [newPersonOpen, setNewPersonOpen] = useState(false);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<{
     userId: string;
     membershipId: string;
@@ -344,15 +347,26 @@ export default function ProjectTeamPage() {
         actions={
           <>
             {canManageMembers && (
-              <button
-                type="button"
-                data-testid="open-new-person-modal"
-                onClick={() => openPersonModal()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-medium hover:bg-[#0A6261]"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>افزودن فرد جدید</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="open-new-person-modal"
+                  onClick={() => openPersonModal()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0E7C7B] text-white text-xs sm:text-sm font-medium hover:bg-[#0A6261]"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>افزودن فرد جدید</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="open-excel-import-modal"
+                  onClick={() => setExcelImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#99DDD6] bg-[#E6F6F3] text-[#0B5D56] text-xs sm:text-sm font-medium hover:bg-[#d2f0ea]"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>ورود با اکسل</span>
+                </button>
+              </>
             )}
             <Link
               href={`/teams?projectId=${projectId}`}
@@ -949,6 +963,13 @@ export default function ProjectTeamPage() {
           </div>
         </div>
       )}
+
+      <TeamExcelImportModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        projectId={projectId}
+        projectTitle={project.title}
+      />
     </div>
   );
 }

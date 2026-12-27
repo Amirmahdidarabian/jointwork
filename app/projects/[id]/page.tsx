@@ -81,22 +81,26 @@ export default function ProjectDashboardPage() {
       {(() => {
         const pendingDecs = reviewQueue(state, projectId);
         const projectMembersCount = state.memberships.filter((m) => m.projectId === projectId).length;
+        const teamCompleted = projectMembersCount > 1;
+        const tasksCompleted = tasks.length > 0;
         const lifecycleSteps: ErpProcessStep[] = [
           {
             id: 'team',
             label: 'تیم و اعضای پروژه',
             subtitle: `${toPersianDigits(projectMembersCount)} عضو از بانک افراد`,
-            status: projectMembersCount > 1 ? 'completed' : 'current',
+            status: teamCompleted ? 'completed' : 'current',
             href: `/projects/${projectId}/team`,
           },
           {
             id: 'tasks',
             label: 'فازها و فعالیت‌ها',
             subtitle:
-              tasks.length > 0
+              tasksCompleted
                 ? `${toPersianDigits(phases.length)} فاز · ${toPersianDigits(tasks.length)} کار`
-                : `${toPersianDigits(phases.length)} فاز آماده ثبت کار`,
-            status: tasks.length > 0 ? 'completed' : 'current',
+                : teamCompleted
+                  ? `${toPersianDigits(phases.length)} فاز آماده ثبت کار`
+                  : `${toPersianDigits(phases.length)} فاز · هنوز کاری ثبت نشده`,
+            status: tasksCompleted ? 'completed' : teamCompleted ? 'current' : 'upcoming',
             href: `/projects/${projectId}/tasks`,
           },
           {

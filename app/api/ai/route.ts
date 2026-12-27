@@ -16,6 +16,29 @@ import {
 import { getDeterministicRagBlueprints, retrieveConstructionRagContext } from '@/lib/constructionRag';
 import type { PhaseStageKey } from '@/lib/types';
 
+const aiActionRateBuckets = new Map<string, number[]>();
+
+function checkAiRateLimit(
+  userId: string,
+  action: 'autocomplete' | 'polish_project_scope',
+  maxPerMinute: number,
+  minCooldownMs = 1000
+): string | null {
+  const now = Date.now();
+  const key = `${userId}:${action}`;
+  const recent = (aiActionRateBuckets.get(key) || []).filter((ts) => now - ts < 60_000);
+  const lastTs = recent[recent.length - 1];
+  if (lastTs && now - lastTs < minCooldownMs) {
+    return 'لطفاً یک لحظه صبر کنید و سپس دوباره درخواست دهید.';
+  }
+  if (recent.length >= maxPerMinute) {
+    return 'تعداد درخواست‌های شما به سرویس هوش مصنوعی در این دقیقه به سقف مجاز رسیده است؛ کمی بعد دوباره تلاش کنید.';
+  }
+  recent.push(now);
+  aiActionRateBuckets.set(key, recent);
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     action?:
@@ -41,6 +64,8 @@ export async function POST(req: NextRequest) {
     phaseTitle?: string;
     kind?: 'task' | 'project';
     query?: string;
+    namingHint?: string;
+    exclude?: string[];
     changeText?: string;
     meetingId?: string;
     messageId?: string;
@@ -77,25 +102,44 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.action === 'autocomplete') {
+      const rateLimitErr = checkAiRateLimit(auth.user.id, 'autocomplete', 12, 1000);
+      if (rateLimitErr) {
+        return NextResponse.json({ error: rateLimitErr }, { status: 429 });
+      }
       const suggestions = await autocompleteTitleWithGemini({
-        kind: body.kind || 'task',
+        kind: body.kind === 'project' ? 'project' : 'task',
         projectTitle: auth.db.projects.find((p) => p.id === body.projectId)?.title,
-        query: body.query || '',
+        projectType: body.projectType,
+        query: typeof body.query === 'string' ? body.query : '',
+        namingHint: typeof body.namingHint === 'string' ? body.namingHint : undefined,
+        exclude: Array.isArray(body.exclude) ? body.exclude : [],
         aiSettings: auth.db.aiSettings,
       });
-      return NextResponse.json({ suggestions });
+      return NextResponse.json({
+        suggestions,
+        ...(suggestions.length === 0
+          ? {
+              message:
+                'این بخش فقط برای پیشنهاد عنوان‌های مرتبط با پروژه است؛ عبارت یا ایدهٔ مرتبط‌تری وارد کنید.',
+            }
+          : {}),
+      });
     }
 
     if (body.action === 'polish_project_scope') {
-      if (!body.description?.trim()) {
+      const rateLimitErr = checkAiRateLimit(auth.user.id, 'polish_project_scope', 8, 1500);
+      if (rateLimitErr) {
+        return NextResponse.json({ error: rateLimitErr }, { status: 429 });
+      }
+      if (typeof body.description !== 'string' || !body.description.trim()) {
         return NextResponse.json(
           { error: 'برای ویرایش هوشمند، ابتدا متن توضیحات و محدوده پروژه را بنویسید.' },
           { status: 400 }
         );
       }
       const polished = await polishProjectScopeWithGemini({
-        title: body.title,
-        projectType: body.projectType,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        projectType: typeof body.projectType === 'string' ? body.projectType : undefined,
         text: body.description,
         aiSettings: auth.db.aiSettings,
       });
