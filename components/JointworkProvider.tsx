@@ -138,6 +138,7 @@ interface JointworkContextValue {
   logout: () => Promise<void>;
   syncAuthToken: (token: string | null) => void;
   updateAppearance: (patch: Partial<UserAppearancePreferences>) => Promise<void>;
+  commitGantt: (id: string, payload: string) => {status:number; responseText:string};
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   getUser: (userId: string | null | undefined) => User | undefined;
   getProject: (projectId: string | null | undefined) => Project | undefined;
@@ -172,6 +173,16 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
+
+  const commitGantt = useCallback((id:string,payload:string)=>{
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST','/api/gantt-v14?projectId='+encodeURIComponent(id),false);
+    xhr.setRequestHeader('Content-Type','application/json');
+    xhr.setRequestHeader('X-Requested-With','Jointwork');
+    if (tokenRef.current) xhr.setRequestHeader('Authorization','Bearer '+tokenRef.current);
+    xhr.send(payload);
+    return {status:xhr.status,responseText:xhr.responseText};
+  }, []);
 
   const apiFetch = useCallback(async (input: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers || {});
@@ -614,6 +625,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       syncAuthToken,
+      commitGantt,
       updateAppearance,
       apiFetch,
       getUser,
@@ -635,6 +647,7 @@ export function JointworkProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       syncAuthToken,
+      commitGantt,
       updateAppearance,
       apiFetch,
       getUser,

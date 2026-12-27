@@ -12,7 +12,7 @@
   return 'RAG · فقط متنی · '+nf(v.records)+' رکورد';
  }
  async function post(url,body,timeout=30000){
-  const r=await fetch(window.JWGanttHost?window.JWGanttHost.url(url):'/api/rag/'+url,{method:'POST',headers:{'Content-Type':'application/json','X-Jointwork-Local':'1'},body:JSON.stringify({...body,action:url}),signal:AbortSignal.timeout(timeout)});
+  const r=await window.JWGanttHost.request(url,{method:'POST',headers:{'Content-Type':'application/json','X-Jointwork-Local':'1'},body:JSON.stringify({...body,action:url}),signal:AbortSignal.timeout(timeout)});
   const data=await r.json();if(!r.ok)throw Error(data.error||'خطای سرویس محلی');return data
  }
  function changed(payload){

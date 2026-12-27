@@ -10,18 +10,17 @@
  };
  try{
   if(!projectId)throw Error('پروژه را از داخل Jointwork انتخاب کنید.');
-  const response=await fetch(url('load'),{credentials:'same-origin',cache:'no-store'});
+  const container=window.frameElement;
+  if(!container?.ganttRequest)throw Error('???? ?? ?? ????? ????? ??? ????.');
+  const request=(action,options)=>container.ganttRequest(action,options);
+  const response=await request('load',{credentials:'same-origin',cache:'no-store'});
   const initial=await response.json();
   if(!response.ok)throw Error(initial.error||'خواندن گانت ممکن نشد.');
   let revision=initial.revision;
-  window.JWGanttHost={initial,url,get revision(){return revision},commit(plan,title){
+  window.JWGanttHost={initial,url,request,get revision(){return revision},commit(plan,title){
    if(!initial.editable)throw Error('این برنامه برای شما فقط قابل مشاهده است.');
    // Preserve the module’s synchronous validation/confirmation sequence. Only explicit saves call this endpoint.
-   const xhr=new XMLHttpRequest();
-   xhr.open('POST',url('commit'),false);
-   xhr.setRequestHeader('Content-Type','application/json');
-   xhr.setRequestHeader('X-Requested-With','Jointwork');
-   xhr.send(JSON.stringify({action:'commit',revision,plan,title}));
+   const xhr=container.ganttSave(JSON.stringify({action:'commit',revision,plan,title}));
    let data;
    try{data=JSON.parse(xhr.responseText);}catch{throw Error('پاسخ سرور نامعتبر است.');}
    if(xhr.status!==200)throw Error(data.error||'ثبت برنامه انجام نشد.');
@@ -37,6 +36,6 @@
    const el=document.createElement('div');el.textContent='حالت مشاهده؛ ثبت تغییر به مجوز مدیریت و تأیید برنامه نیاز دارد.';
    el.style.cssText='padding:8px;color:#0f766e;text-align:center';document.body.prepend(el);
   }
-  const script=document.createElement('script');script.src='app.js?v=14.1-jointwork';document.body.appendChild(script);
+  const script=document.createElement('script');script.src='app.js?v=14.1-session2';document.body.appendChild(script);
  }catch(e){fail(e.message||'اتصال به Jointwork برقرار نشد.');}
 })();

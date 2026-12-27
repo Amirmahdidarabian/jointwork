@@ -830,7 +830,7 @@ function simulate(){
  function turn(role,content){turns.push({role,content:String(content).slice(0,1800)});turns=turns.slice(-12)}
  function badge(id,text,active){let e=$(id);e.textContent=text;e.classList.toggle('ready',active)}
  async function status(){
-  if(local){check.hidden=false;check.disabled=true;try{let r=await fetch(window.JWGanttHost?window.JWGanttHost.url('status'):'/api/assistant/status',{cache:'no-store',signal:AbortSignal.timeout(6000)}),v=await r.json();service=r.ok&&v.local===true?v:null}catch{service=null}check.disabled=false}
+  if(local){check.hidden=false;check.disabled=true;try{let r=await window.JWGanttHost.request('status',{cache:'no-store',signal:AbortSignal.timeout(6000)}),v=await r.json();service=r.ok&&v.local===true?v:null}catch{service=null}check.disabled=false}
   if(!service){F.setConnection(null,null);badge('#gchat-laya',window.JWGanttHost?'Gemini · بدون اتصال':'Laya · بدون اتصال',false);badge('#gchat-ollama','Ollama · بدون اتصال',false);model.hidden=true;note.textContent=window.JWGanttHost?'سرویس مدل در دسترس نیست؛ محاسبات گانت فعال‌اند.':'نسخه وب: قواعد محلی. برای اتصال مدل‌ها، Start-Gantt-V14.1.cmd را روی سیستم خود اجرا کنید.';return}
   let l=service.laya.state,m=service.ollama.models||[],sel=model.value||saved;
   badge('#gchat-laya',window.JWGanttHost?('Gemini · '+(service.gemini?'متصل':'کلید تنظیم نشده')):'Laya · '+({ready:'فعال',installed:'نصب‌شده',loading:'بارگذاری',error:'خطا',missing:'نصب نیست'}[l]||'نامشخص'),window.JWGanttHost?!!service.gemini:['ready','installed'].includes(l));
@@ -878,7 +878,7 @@ function simulate(){
    while(ragDirty){
     ragDirty=false;const payload=currentRag(),retry=ragRetry;ragRetry=false;
     try{
-     let r=await fetch(window.JWGanttHost?window.JWGanttHost.url('sync'):'/api/rag/sync',{method:'POST',headers:{'Content-Type':'application/json','X-Jointwork-Local':'1'},body:JSON.stringify({...payload,retry,action:'sync',...(window.JWGanttHost&&scenario?{draft:p,baseRevision:window.JWGanttHost.revision}:{})}),signal:AbortSignal.timeout(30000)});
+     let r=await window.JWGanttHost.request('sync',{method:'POST',headers:{'Content-Type':'application/json','X-Jointwork-Local':'1'},body:JSON.stringify({...payload,retry,action:'sync',...(window.JWGanttHost&&scenario?{draft:p,baseRevision:window.JWGanttHost.revision}:{})}),signal:AbortSignal.timeout(30000)});
      if(!r.ok)throw Error('RAG sync failed');
      let x=await r.json();F.setSync({input:{scope:payload.scope,revision:payload.revision,records_count:payload.snapshot.records.length},output:x,status:'ok'});if(payload===ragPayload)ragBadge(x);
     }catch(e){F.setSync({input:{scope:payload.scope,revision:payload.revision},output:{error:e.message},status:'error'});if(payload===ragPayload)ragBadge(null)}
@@ -974,7 +974,7 @@ function simulate(){
    let request={message:q,hint,model:model.value,format_preference:options,history:turns.slice(0,-1).slice(-5)};
    if(rewrite)request.rewrite={answer:rewrite};else request.rag=payload;request.trace=!!run;
    apiStep=F.start(run,'api','POST /api/assistant/plan',{...request,rag:payload?{scope:payload.scope,revision:payload.revision,meta:payload.snapshot.meta,records_count:payload.snapshot.records.length}:null});
-   let r=await fetch(window.JWGanttHost?window.JWGanttHost.url('plan'):'/api/assistant/plan',{method:'POST',headers:{'Content-Type':'application/json','X-Jointwork-Local':'1'},signal:AbortSignal.timeout(240000),body:JSON.stringify({...request,action:'plan',...(window.JWGanttHost&&scenario?{draft:p,baseRevision:window.JWGanttHost.revision}:{})})});
+   let r=await window.JWGanttHost.request('plan',{method:'POST',headers:{'Content-Type':'application/json','X-Jointwork-Local':'1'},signal:AbortSignal.timeout(240000),body:JSON.stringify({...request,action:'plan',...(window.JWGanttHost&&scenario?{draft:p,baseRevision:window.JWGanttHost.revision}:{})})});
    let v=await r.json();F.ingest(run,v.trace);if(!r.ok)throw Error(v.error||'ارتباط دستیار یا همگام‌سازی داده برقرار نشد.');
    F.end(apiStep,{command:v.command,source:v.source,model:v.model,rag:v.rag,source_refs:v.source_refs});if(!v.command)throw Error('دستیار نتوانست پاسخ را دریافت کند.');
    if(v.rag&&payload===ragPayload)ragBadge(v.rag);
