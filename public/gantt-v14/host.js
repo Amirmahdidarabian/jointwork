@@ -11,7 +11,7 @@
  try{
   if(!projectId)throw Error('پروژه را از داخل Jointwork انتخاب کنید.');
   const container=window.frameElement;
-  if(!container?.ganttRequest)throw Error('???? ?? ?? ????? ????? ??? ????.');
+  if(!container?.ganttRequest)throw Error('برای نمایش گانت، آن را از داخل صفحهٔ پروژه باز کنید.');
   const request=(action,options)=>container.ganttRequest(action,options);
   const response=await request('load',{credentials:'same-origin',cache:'no-store'});
   const initial=await response.json();
@@ -34,8 +34,8 @@
   }
   if(!initial.editable){
    const el=document.createElement('div');el.textContent='حالت مشاهده؛ ثبت تغییر به مجوز مدیریت و تأیید برنامه نیاز دارد.';
-   el.style.cssText='padding:8px;color:#0f766e;text-align:center';document.body.prepend(el);
+   el.className='viewer-note';document.querySelector('header').after(el);
   }
-  const script=document.createElement('script');script.src='app.js?v=14.1-session2';document.body.appendChild(script);
+  const script=document.createElement('script');script.src='app.js?v=compact1';document.body.appendChild(script);
  }catch(e){fail(e.message||'اتصال به Jointwork برقرار نشد.');}
 })();

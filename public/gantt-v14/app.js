@@ -52,9 +52,9 @@ let storeOK=true
 function loadDB(){if(window.JWGanttHost)return window.JWGanttHost.initial.plan;try{let s=localStorage.getItem(storageKey);if(s){let d=JSON.parse(s);schedule(d);return d}}catch{storeOK=false}let fresh=JointworkRoster.sample(seed(true));delete fresh.projectId;return fresh}
 let largeStructure='flat',largeLayout='auto',largePanelOpen=false;try{let stored=JSON.parse(localStorage.getItem('jwLargeView4'));if(['flat','hierarchy'].includes(stored?.structure))largeStructure=stored.structure;if(['auto','balanced','chart','list'].includes(stored?.layout))largeLayout=stored.layout}catch{};let workspacePage='gantt',peopleState={page:0,q:'',section:'',unit:'',selected:null};
 let chatPreview=null;
-let db=withId(loadDB()),scenario=null,p=db,calc,undo=[],redo=[],folded=initialFold(db),filter={},query='',zoom=db.tasks.length>60||board.clientWidth<1080?0:2,shift=0,scaleW=0,gridStart=0,railW=0,rowsNow=[],drag=null
-let opts={deps:true,base:false,float:false,critical:false,holiday:true,columns:['owner','duration'],compact:false,label:'percent',near:2,report:false,deadline:true}
-try{let x=JSON.parse(localStorage.getItem('jwOpts3'));if(x)opts={...opts,...x}}catch{}
+let db=withId(loadDB()),scenario=null,p=db,calc,undo=[],redo=[],folded=initialFold(db),filter={},query='',zoom=0,shift=0,scaleW=0,gridStart=0,railW=0,rowsNow=[],drag=null
+let opts={deps:true,base:false,float:false,critical:false,holiday:true,columns:['owner','duration'],compact:true,label:'percent',near:2,report:false,deadline:true}
+try{let x=JSON.parse(localStorage.getItem('jwOpts3'));if(x)opts={...opts,...x};opts.compact=localStorage.getItem('jwDensity')!=='comfortable'}catch{}
 function setPage(page){
  if(!['gantt','people','architecture'].includes(page))return;
  if(dlg.open)closeModal();
@@ -99,7 +99,7 @@ function setLargePanel(open,focusSearch=false){
  if(largePanelOpen&&focusSearch)$('#large-search').focus();
 }
 function largeControls(on,visible){
- const box=$('#large-tools');box.hidden=!on;$('#toggle-large-chat').hidden=!on||workspacePage!=='gantt';
+ const box=$('#large-tools');box.hidden=!on;
  if(!on)return;
  setLargePanel(largePanelOpen);
  let activeCount=Object.values(filter).filter(Boolean).length+(query?1:0);
@@ -120,10 +120,23 @@ function initialFold(q){return q.tasks.length>60?new Set(q.tasks.filter(t=>t.kin
 function roleName(t){return t.rosterRole||''}
 function updateWorkspaceHeader(){
  let large=p.tasks.length>60;document.body.classList.toggle('large-gantt',large);
- $('#v3-project-guide').hidden=projectMode()==='roster';
+ $('#v3-project-guide').hidden=!!window.JWGanttHost||projectMode()==='roster';
  $('#switch-sample').textContent=projectMode()==='roster'?'پروژه کوچک / قبلی':'پروژه جامع';
  $('#people-sample').textContent=projectMode()==='roster'?'بازگشت به گانت جامع':'باز کردن پروژه جامع';
- $('#toggle-large-chat').hidden=!large||workspacePage!=='gantt';$('#toggle-large-chat').textContent=document.body.classList.contains('large-chat-open')?'پنهان کردن دستیار':'دستیار';
+ if(p.tasks.length>60)$('#search').hidden=true;
+ const chat=$('#toggle-large-chat');
+ chat.hidden=workspacePage!=='gantt';
+ chat.setAttribute('aria-expanded',String(document.body.classList.contains('large-chat-open')));
+ const density=$('[data-act="density"]');
+ density.setAttribute('aria-pressed',String(opts.compact));
+ density.textContent=opts.compact?'فشرده':'معمولی';
+ density.title=opts.compact?'افزایش ارتفاع ردیف‌ها':'کاهش ارتفاع ردیف‌ها';
+}
+function setAssistant(open){
+ document.body.classList.toggle('large-chat-open',open);
+ updateWorkspaceHeader();
+ if(open)$('#gchat-input').focus();
+ else $('#toggle-large-chat').focus();
 }
 function renderPeople(){
  if(workspacePage!=='people')return;
@@ -159,12 +172,12 @@ function initWorkspace(){
  $('#v3-open-roster').onclick=()=>switchSample('roster');
  $('#switch-sample').onclick=()=>switchSample(projectMode()==='roster'?'small':'roster');
  $('#people-sample').onclick=()=>switchSample('roster');$('#people-add').onclick=()=>editPerson();
- $('#toggle-large-chat').onclick=()=>{document.body.classList.toggle('large-chat-open');updateWorkspaceHeader();render()};
+ $('#toggle-large-chat').onclick=()=>setAssistant(!document.body.classList.contains('large-chat-open'));
  for(let [id,k] of [['#large-section','section'],['#large-unit','unit'],['#large-owner','owner'],['#large-status','mode']])$(id).onchange=e=>{filter[k]=e.target.value;delete filter.position;if(k==='section'){delete filter.unit;delete filter.owner}if(k==='unit')delete filter.owner;render();board.scrollTop=0};
  $('#large-search').oninput=e=>{query=e.target.value.trim();$('#search').value=query;render();board.scrollTop=0};
  $('#large-flat').onclick=()=>{largeStructure='flat';saveLargeView();render();board.scrollTop=0};
  $('#large-hierarchy').onclick=()=>{largeStructure='hierarchy';saveLargeView();render();board.scrollTop=0};
- $('#large-layout').onchange=e=>{largeLayout=e.target.value;saveLargeView();render()};
+ $('#large-layout').onchange=e=>{tableRatio=null;largeLayout=e.target.value;saveLargeView();render()};
  $('#large-reset').onclick=()=>{resetLarge();render();board.scrollTop=0};
  $('#large-clear-short').onclick=()=>{resetLarge();render();board.scrollTop=0};
  $('#large-panel-toggle').onclick=()=>setLargePanel(!largePanelOpen);
@@ -248,6 +261,60 @@ function filterRows(){
  return calc.all.filter(a=>keep.has(a.id)&&(!isFlat()||a.kind!=='group'))
 }
 let viewContext=null;
+let tableRatio=null;
+function tableBounds(width){
+ const min=width<740?Math.min(140,width*.44):Math.min(365,width*.44);
+ return {min:Math.round(min),max:Math.round(width-Math.min(width*.34,285))};
+}
+function installSplitter(){
+ const grip=document.createElement('span');
+ const width=board.clientWidth;
+ const {min,max}=tableBounds(width);
+ const clamp=value=>Math.max(min,Math.min(max,Math.round(value)));
+ grip.id='rail-split';
+ grip.title='تغییر عرض جدول با کشیدن یا کلیدهای جهت‌دار؛ دوبار کلیک برای بازنشانی';
+ grip.tabIndex=0;
+ grip.setAttribute('role','separator');
+ grip.setAttribute('aria-label','عرض جدول فعالیت‌ها');
+ grip.setAttribute('aria-orientation','vertical');
+ grip.setAttribute('aria-valuemin',min);
+ grip.setAttribute('aria-valuemax',max);
+ grip.setAttribute('aria-valuenow',railW);
+ const resize=value=>{
+  tableRatio=value===null?null:clamp(value)/width;
+  render();
+ };
+ grip.onkeydown=e=>{
+  if(!['ArrowLeft','ArrowRight','Home','End','Enter'].includes(e.key))return;
+  e.preventDefault();
+  const values={ArrowLeft:railW+24,ArrowRight:railW-24,Home:min,End:max,Enter:null};
+  resize(values[e.key]);
+  $('#rail-split')?.focus({preventScroll:true});
+ };
+ grip.ondblclick=()=>resize(null);
+ grip.onpointerdown=e=>{
+  if(e.button!==0)return;
+  grip.setPointerCapture(e.pointerId);
+  const x=e.clientX;
+  const start=railW;
+  const right=$('#rail').getBoundingClientRect().right;
+  const size=event=>clamp(start+x-event.clientX);
+  grip.onpointermove=event=>{
+   board.classList.add('resizing');
+   board.style.setProperty('--preview-x',right-size(event)+'px');
+  };
+  grip.onlostpointercapture=()=>{
+   board.classList.remove('resizing');
+   grip.onpointermove=null;
+  };
+  grip.onpointerup=event=>{
+   board.classList.remove('resizing');
+   if(Math.abs(x-event.clientX)>2)resize(size(event));
+  };
+ };
+ $('#head').appendChild(grip);
+}
+
 function render(){
  tip.hidden=true;calc=schedule(p);window.dispatchEvent(new Event("jwragsource"))
  if(chatPreview&&(JSON.stringify(p)!==chatPreview.snapshot||!!scenario!==chatPreview.wasScenario))chatPreview=null;
@@ -255,21 +322,29 @@ function render(){
  const ui=$('#project');ui.innerHTML='<span>'+esc(p.name)+'</span>'+ic('chevron-down',17);updateWorkspaceHeader();if(workspacePage==='people'){renderPeople();return}if(workspacePage==='architecture')return;
  for(let [a,on] of [['undo',undo.length],['redo',redo.length],['zoomout',zoom>0],['zoomin',zoom<4]])$('[data-act="'+a+'"]').disabled=!on
  for(let [a,on] of [['critical',opts.critical],['filter',Object.values(filter).some(Boolean)],['scenario',scenario]])$('[data-act="'+a+'"]').classList.toggle('active',!!on)
- $('#scale').innerHTML=['کامل','ماهانه','هفتگی','روزانه','ساعتی'][zoom]+ic('chevron-down',14)
+ $('#scale').innerHTML=['مقیاس','ماهانه','هفتگی','روزانه','ساعتی'][zoom]+ic('chevron-down',14)
  let notice=$('#notice');let filterNotice=p.tasks.length<=60&&Object.values(filter).some(Boolean);notice.hidden=!scenario&&!chatPreview&&!filterNotice
  notice.innerHTML=(scenario?'<b>سناریوی آزمایشی</b> پایان '+short(calc.finish)+' · تغییر '+sign(calc.main.diff(schedule(db).finish,calc.finish)/calc.main.h)+' روز '+act('compare','بررسی و اعمال','check','class="primary"')+act('drop','خروج از سناریو'):'')+(chatPreview?'<span class="chat-preview-label">پیش‌نمایش پیشنهادی · خط نارنجی فقط آزمایشی است</span>':'')+(filterNotice?act('unfilter','حذف فیلتر','x'):'')
  let large=p.tasks.length>60,boardWidth=board.clientWidth,narrow=boardWidth<740,
- listOnly=large&&(largeLayout==='list'||largeLayout==='auto'&&narrow),
+ listOnly=large&&largeLayout==='list',
  smallCols=mobile()?[]:opts.columns.filter(k=>columns[k]),
  cols=large?(narrow&&listOnly?[]:narrow?[]:(opts.columns.join(',')==='owner,duration'?['owner','duration','pc']:opts.columns.filter(k=>columns[k]))):smallCols;
- let fraction=largeLayout==='chart'?.43:largeLayout==='balanced'?.53:.62;
- let side=large?(listOnly?boardWidth:Math.min(boardWidth-160,Math.max(narrow?Math.round(boardWidth*.51):470,Math.round(boardWidth*fraction)))):mobile()?Math.min(215,Math.max(142,boardWidth*.4)):Math.min(boardWidth*.60,Math.max(283,Math.min(boardWidth*.227,360))+cols.reduce((sum,k)=>sum+columns[k][1],0));
+ let fraction=largeLayout==='chart'?.43:largeLayout==='balanced'?.53:.46;
+ let side=large?(listOnly?boardWidth:Math.max(136,Math.min(boardWidth-130,Math.max(narrow?Math.round(boardWidth*.51):415,Math.round(boardWidth*fraction))))):mobile()?Math.min(300,Math.max(142,boardWidth*.51)):Math.min(boardWidth*.60,Math.max(320,Math.min(boardWidth*.31,490))+cols.reduce((sum,k)=>sum+columns[k][1],0));
+ if(tableRatio!==null&&!listOnly){
+  const {min,max}=tableBounds(boardWidth);
+  side=Math.max(min,Math.min(max,boardWidth*tableRatio));
+ }
  let inlineDetails=large&&(narrow||side<520);
  if(inlineDetails)cols=cols.filter(k=>!['owner','duration','pc'].includes(k));
  let colWidth=k=>large&&k==='owner'?Math.max(135,Math.min(215,Math.round(side*.23))):columns[k][1],
  cw=cols.reduce((sum,k)=>sum+colWidth(k),0);
  if(large&&!listOnly&&side-cw<220&&cols.includes('owner')){cols=cols.filter(k=>k!=='owner');inlineDetails=true;cols=cols.filter(k=>!['duration','pc'].includes(k));cw=cols.reduce((sum,k)=>sum+colWidth(k),0)}
- let rh=large?(inlineDetails?51:40):opts.compact?38:mobile()?45:49,bh=large?18:opts.compact?20:mobile()?22:26;
+ const rh=inlineDetails?(opts.compact?44:54):opts.compact?(mobile()?38:32):46;
+ const bh=opts.compact?16:22;
+ $('.tools .left').classList.toggle('table-mode',listOnly);
+ board.classList.toggle('roomy',!opts.compact);
+ board.classList.toggle('inline-details',inlineDetails);
  board.classList.toggle('readable-large',large);board.classList.toggle('list-only',listOnly);
  board.style.setProperty('--row',rh+'px');board.style.setProperty('--bar',bh+'px');
  board.style.setProperty('--side',Math.round(side)+'px');
@@ -283,16 +358,17 @@ function render(){
  let anyOpen=calc.all.some(a=>a.kind==='group'&&!folded.has(a.id))
  let fullOwner=a=>a.owner?'<span class="owner-copy" title="'+esc(a.owner+(a.rosterRole?' · '+a.rosterRole:''))+'"><span class="owner-name">'+esc(a.owner)+'</span></span>':'<span class="unassigned">—</span>';
  let colHTML=a=>cols.map(k=>'<div class="col col-'+k+'" style="width:'+colWidth(k)+'px">'+(a?(large&&k==='owner'?fullOwner(a):value(a,k)):columns[k][0])+'</div>').join('');
- let extra=cw+268>railW&&!mobile()&&!inlineDetails;
+ let extra=cw+250>railW&&!mobile()&&!inlineDetails;
  if(extra){$('#rail').classList.add('wide');$('#rail').style.setProperty('--rw',cw+286+'px')}else $('#rail').classList.remove('wide');
  $('#head').className='r';$('#head').innerHTML='<div class="no">#</div><div class="name">'+(isFlat()?'':act('foldall','',anyOpen?'chevrons-down-up':'chevrons-up-down','title="باز و بسته کردن فازها"'))+(large&&largeStructure==='hierarchy'?'گروه / فعالیت':'نام فعالیت')+'</div>'+colHTML();
+ if(!listOnly)installSplitter();
  let list='';
  for(let [idx,a] of rowsNow.entries()){
   let g=a.kind==='group',m=a.kind==='mile',style=paint(a.color),btn='data-act="'+(large?'detail':'edit')+'" data-id="'+a.id+'"',indent=isFlat()?0:Math.min(large?42:100,Math.max(0,a.depth-1)*(mobile()?9:15));
   let name=large&&g&&a.rosterGroup==='position'?a.owner||a.name:a.name;
   let meta=large&&inlineDetails?'<span class="task-meta">'+(g?'':esc(a.owner||'بدون مسئول')+' · ')+(m?'نقطه عطف':nf(a.length/a.calObj.h)+' روز')+' · '+progress(a)+'</span>':'';
-  let title=large?'<span class="task-copy"><span class="task-title">'+esc(name)+'</span>'+meta+'</span>':'<span>'+esc(a.name)+'</span>';
-  list+='<div class="r '+(g?'group group-'+(a.rosterGroup||'phase'):m?'milestone-row':'task-row')+(a.executionConflict?' execution-conflict':a.executionAlerts?.some(x=>x.severity==='error')?' execution-overdue':'')+'" data-row="'+a.id+'" style="'+style+'"><div class="no">'+fa(idx+1)+'</div><div class="name" style="padding-right:'+(indent+(mobile()?6:13))+'px">'+(g?act('fold','',folded.has(a.id)?'chevron-left':'chevron-down','class="fold" data-id="'+a.id+'" title="زیرکارها"'):(large?'':'<span style="width:'+(mobile()?6:20)+'px;flex:none"></span>'))+'<button class="tree" '+btn+' title="'+esc(a.name+(a.rosterRole?' · '+a.rosterRole:''))+'">'+(g?'<i class="stripe"></i>':m?'<i class="mini dia" style="background:var(--strong);flex:none"></i>':'<i class="status '+(a.pc===100?'done':'')+'">'+ic(a.pc===100?'circle-check':a.pc?'circle-dot':'circle-dashed',16)+'</i>')+title+'</button>'+(a.overdue?.active||a.baselineOverdue?.active||a.deadlineOverdue?.active?'<span class="overdue-chip" title="'+esc(GanttAssistant.deviationText(p,a))+'">'+nf((a.overdue?.active?a.overdue:a.baselineOverdue?.active?a.baselineOverdue:a.deadlineOverdue).work)+' روز</span>':'')+(a.warnings.length?'<span class="warn '+(a.executionAlerts?.some(x=>x.severity==='error')?'execution-danger':'')+'" title="'+esc(a.warnings.join(' • '))+'">'+ic('triangle-exclamation-point',16)+'</span>':'')+(['fixed','end'].includes(a.constraint)?ic('lock-keyhole',14):'')+act('more','','ellipsis','class="more" data-id="'+a.id+'" title="عملیات تسک"')+'</div>'+colHTML(a)+'</div>';
+  let title=large?'<span class="task-copy"><span class="task-title">'+esc(name)+'</span>'+meta+'</span>':'<span class="task-title">'+esc(a.name)+'</span>';
+  list+='<div class="r '+(g?'group group-'+(a.rosterGroup||'phase'):m?'milestone-row':'task-row')+(a.executionConflict?' execution-conflict':a.executionAlerts?.some(x=>x.severity==='error')?' execution-overdue':'')+'" data-row="'+a.id+'" style="'+style+'"><div class="no">'+fa(idx+1)+'</div><div class="name" style="padding-right:'+(indent+(mobile()?4:8))+'px">'+(g?act('fold','',folded.has(a.id)?'chevron-left':'chevron-down','class="fold" data-id="'+a.id+'" title="زیرکارها"'):(large?'':'<span style="width:'+(mobile()?2:9)+'px;flex:none"></span>'))+'<button class="tree" '+btn+' title="'+esc(a.name+(a.rosterRole?' · '+a.rosterRole:''))+'">'+(g?'<i class="stripe"></i>':m?'<i class="mini dia" style="background:var(--strong);flex:none"></i>':'<i class="status '+(a.pc===100?'done':'')+'">'+ic(a.pc===100?'circle-check':a.pc?'circle-dot':'circle-dashed',16)+'</i>')+title+'</button>'+(a.overdue?.active||a.baselineOverdue?.active||a.deadlineOverdue?.active?'<span class="overdue-chip" title="'+esc(GanttAssistant.deviationText(p,a))+'">'+nf((a.overdue?.active?a.overdue:a.baselineOverdue?.active?a.baselineOverdue:a.deadlineOverdue).work)+' روز</span>':'')+(a.warnings.length?'<span class="warn '+(a.executionAlerts?.some(x=>x.severity==='error')?'execution-danger':'')+'" title="'+esc(a.warnings.join(' • '))+'">'+ic('triangle-exclamation-point',16)+'</span>':'')+(['fixed','end'].includes(a.constraint)?ic('lock-keyhole',14):'')+act('more','','ellipsis','class="more" data-id="'+a.id+'" title="عملیات تسک"')+'</div>'+colHTML(a)+'</div>';
  }
  $('#body').innerHTML=list+(!list?'<div class="empty">فعالیتی پیدا نشد</div>':'')+act('add','افزودن تسک','plus','class="newrow"');
  let heights=large?[...$('#body').querySelectorAll('[data-row]')].map(e=>e.getBoundingClientRect().height||rh):rowsNow.map(()=>rh);
@@ -311,14 +387,17 @@ function renderTimeline(){
  let {aw,large,bh,rh,heights,previewRows}=viewContext;
  let geom=viewportGeometry(),range=Math.max(-36525,Math.min(36525,shift));shift=range;
  scaleW=geom.scale;gridStart=geom.base+shift*DAY;
- $('#scale').innerHTML=['کامل','ماهانه','هفتگی','روزانه','ساعتی'][zoom]+ic('chevron-down',14);
+ $('#scale').innerHTML=['مقیاس','ماهانه','هفتگی','روزانه','ساعتی'][zoom]+ic('chevron-down',14);
+ $('#fit-all').classList.toggle('active',zoom===0&&shift===0);
  $('[data-act="zoomout"]').disabled=zoom===0;$('[data-act="zoomin"]').disabled=zoom===4;
  const rect=(x,w)=>'left:'+x+'px;width:'+w+'px;',pos=t=>(t-gridStart)/DAY*scaleW;
  const axis=JointworkTimeline.axis({start:gridStart,width:aw,scale:scaleW,zoom,g:p.g,today});
  // Never show a clipped number that could be mistaken for a different day.
  const cell=(c,lower)=>{
-  const minWidth=lower&&axis.unit==='day'?18:Math.max(20,c.label.length*(lower?6.6:7)+8),tiny=c.w<minWidth;
-  return '<div class="cell '+(lower?'lower '+(c.today?'now':''):'upper')+(tiny?' edge-cut'+(c.w<13?' very-narrow':''):'')+'" style="'+rect(c.x,c.w)+'" title="'+esc(c.title)+'" aria-label="'+esc(c.title)+'"><span '+(lower&&axis.unit!=='month'?'dir="ltr"':'dir="rtl"')+'>'+esc(c.label)+'</span></div>';
+  const label=lower?c.label.replace(' – ','–'):c.label;
+  const minWidth=lower&&axis.unit==='day'?18:Math.max(18,label.length*7+9);
+  const tiny=c.w<minWidth;
+  return '<div class="cell '+(lower?'lower '+(c.today?'now':''):'upper')+(tiny?' edge-cut'+(c.w<13?' very-narrow':''):'')+'" style="'+rect(c.x,c.w)+'" title="'+esc(c.title)+'" aria-label="'+esc(c.title)+'"><span '+(lower&&axis.unit!=='month'?'dir="ltr"':'dir="rtl"')+'>'+esc(label)+'</span></div>';
  };
  $('#timehead').innerHTML=axis.upper.map(c=>cell(c,false)).join('')+axis.lower.map(c=>cell(c,true)).join('');
  let bg='',grid='',bars='',paths='',points=new Map(),ph=0;
@@ -347,7 +426,7 @@ function renderTimeline(){
  if(opts.deadline&&a.deadline)bars+='<span class="mark" style="left:'+pos(a.deadline)+'px;top:'+(cy-12)+'px"></span>'
  if(l>aw||r<0)continue
  let label=opts.label==='name'?esc(a.name):opts.label==='owner'?esc(a.owner):opts.label==='none'?'':progress(a)
- let outside=wi<Math.max(35,label.length*7+10)
+ let outside=wi<(opts.label==='percent'?Math.max(22,label.length*6+5):Math.max(35,label.length*7+10))
  bars+='<button type="button" class="bar '+(g?'summary':m?'mile':'')+(a.executionConflict?' execution-conflict':a.executionAlerts?.some(x=>x.severity==='error')?' execution-overdue':'')+'" '+btn+' title="'+esc(a.warnings.join(' • ')||a.name)+'" aria-label="'+esc(a.name)+'" style="'+crit+';left:'+(m?l-8.5:l)+'px;top:'+(cy-(g?5:m?8.5:bh/2))+'px;'+(!m?'width:'+wi+'px;':'')+'">'+(m||g?'':'<span class="progress" style="width:'+a.pc+'%;'+(a.pc===100?'border-radius:7px':'')+'"></span>'+(!outside?'<span class="percent">'+label+'</span>':'')+'<span class="end"></span>')+'</button>'
  if(!large&&!g&&(m||outside)&&r+110<aw&&!a.succ.length&&!mobile())bars+='<span class="barlabel" style="left:'+(r+16)+'px;top:'+(cy-11)+'px">'+(m?esc(a.name):label)+'</span>'
  }
@@ -509,7 +588,7 @@ function views(){
  opts.label=v('label');opts.near=val('near')??2;opts.columns=Object.keys(columns).filter(k=>checked('col-'+k));saveOpts();closeModal();render()
  },'اعمال',act('baseline','مدیریت مبنا','flag'))
 }
-function saveOpts(){try{localStorage.setItem('jwOpts3',JSON.stringify(opts))}catch{}}
+function saveOpts(){try{localStorage.setItem('jwOpts3',JSON.stringify(opts));localStorage.setItem('jwDensity',opts.compact?'compact':'comfortable')}catch{}}
 function filters(){
  let fs=[['','همه'],['critical','بحرانی'],['near','نزدیک به بحرانی'],['driving','تعیین‌کنندهٔ تحویل'],['late','دارای تأخیر'],['warn','دارای هشدار'],['block','مانع باز'],['mile','نقاط عطف'],['resources','تداخل منابع'],['upcoming','برنامهٔ پیش رو'],'تکمیل شده','شروع نشده','در حال اجرا','متوقف']
  modal('فیلتر فعالیت‌ها',grid(sel('mode','وضعیت یا نوع',fs,filter.mode)+sel('owner','مسئول',[['','همه'],...new Set(p.tasks.map(a=>a.owner).filter(Boolean))],filter.owner)+sel('group','فاز',[['','همه'],...calc.all.filter(a=>a.kind==='group').map(a=>[a.id,a.name])],filter.group)+digits('days','افق برنامهٔ پیش رو (روز)',filter.days||21,1,730)),()=>{
@@ -627,6 +706,14 @@ function handle(b){
  case 'undo':return back(false)
  case 'redo':return back(true)
  case 'search':if(p.tasks.length>60)return setLargePanel(true,true);let input=$('#search');input.hidden=!input.hidden;if(!input.hidden){input.focus();return}input.value=query='';break
+ case 'density':{
+ const offset=board.scrollTop/viewContext.rh;
+ opts.compact=!opts.compact;
+ saveOpts();
+ render();
+ board.scrollTop=offset*viewContext.rh;
+ return;
+ }
  case 'critical':opts.critical=!opts.critical;saveOpts();break
  case 'more':return menu(b,[['edit','ویرایش','pencil-line'],[t.kind==='group'?'child':'after',t.kind==='group'?'افزودن زیرکار':'افزودن جانشین','plus'],['locate','یافتن روی نمودار','scan-line'],['up','یک ردیف بالاتر','arrow-up'],['down','یک ردیف پایین‌تر','arrow-down'],null,['delete','حذف','trash','danger']],id)
  case 'up':case 'down':{let n=clone(p),items=n.tasks.filter(x=>x.parent===t.parent),j=items.findIndex(x=>x.id===id),other=items[j+(a==='up'?-1:1)];if(!other)return toast('به انتهای گروه رسیده‌اید.');let x=n.tasks.indexOf(items[j]),y=n.tasks.indexOf(other);[n.tasks[x],n.tasks[y]]=[n.tasks[y],n.tasks[x]];return apply(n,'ترتیب فعالیت‌ها تغییر کرد')}
@@ -642,7 +729,16 @@ function handle(b){
  case 'zoomin':case 'zoomout':case 'scale0':case 'scale1':case 'scale2':case 'scale3':case 'scale4':return changeZoom(a.startsWith('scale')?+a.slice(-1):zoom+(a==='zoomin'?1:-1),null,a==='scale0')
  case 'prev':case 'next':shift+=(a==='prev'?-1:1)*Math.max(1,Math.round((board.clientWidth-railW)/scaleW*.65));return renderTimeline()
  case 'today':return jump(today-(board.clientWidth-railW)/scaleW*DAY/2)
- case 'expand':document.body.classList.toggle('fullscreen');b.innerHTML=ic(document.body.classList.contains('fullscreen')?'minimize':'maximize');break
+ case 'expand':{
+ const expanded=document.body.classList.toggle('fullscreen');
+ b.innerHTML=ic(expanded?'minimize':'maximize');
+ b.title=expanded?'خروج از تمام صفحه':'تمام صفحه';
+ b.setAttribute('aria-label',b.title);
+ if(window.JWGanttHost)window.parent.postMessage({
+   type:'jointwork-gantt-expand',projectId:new URLSearchParams(location.search).get('projectId'),expanded
+ },location.origin);
+ break;
+ }
  case 'project':return menu(b,[['settings','تنظیمات پروژه و تقویم','settings'],['baseline','برنامه‌های مبنا','flag'],['analysis','تحلیل گانت','chart-no-axes-gantt'],['log','تاریخچهٔ تغییرات','rotate-ccw'],null,['new','شروع برنامهٔ خالی','square-plus'],['example','بارگذاری نمونه','folder-open']])
  case 'settings':return project()
  case 'new':case 'example':return confirmAction('جایگزینی برنامه','برنامهٔ فعلی جایگزین می‌شود. برای نگهداری جداگانه ابتدا از منوی خروجی پشتیبان بگیرید.',()=>{clearView();apply(seed(a==='new'),'برنامه جایگزین شد')},'ادامه',true)
@@ -651,7 +747,7 @@ function handle(b){
  case 'analysis':return analysisView()
  case 'simulate':return simulate()
  case 'log':return modal('تاریخچهٔ تغییرات',p.log.map(o=>'<div class="entry">'+esc(o.title)+'<br><small>'+esc(new Date(o.time).toLocaleString('fa-IR'))+'</small></div>').join('')||'هنوز تغییری ثبت نشده است.')
- case 'files':return menu(b,[['backup','پشتیبان JSON','download'],['restore','بازیابی از فایل','upload'],['csv','جدول CSV','file-spreadsheet'],['print','چاپ و PDF','printer'],null,['undo','واگرد','undo-2'],['redo','انجام دوباره','redo-2']])
+ case 'files':return menu(b,[['backup','پشتیبان JSON','download'],...(!window.JWGanttHost?[['restore','بازیابی از فایل','upload']]:[]),['csv','جدول CSV','file-spreadsheet'],['print','چاپ و PDF','printer'],null,['undo','واگرد','undo-2'],['redo','انجام دوباره','redo-2']])
  case 'backup':return saveFile(JSON.stringify(p,null,2),'Gantt-'+D(today)+'.json','application/json')
  case 'restore':if(window.JWGanttHost)return toast('بازیابی کل پروژه از مسیر پشتیبان‌گیری سرور انجام می‌شود.');return $('#restore').click()
  case 'csv':return csv()
@@ -670,9 +766,20 @@ dlg.addEventListener('change',e=>{if(editing){if(e.target.name==='position'){let
 dlg.addEventListener('cancel',e=>{e.preventDefault();if($('.calendar'))$('.calendar').remove();else closeModal()})
 document.addEventListener('keydown',e=>{
  if(dlg.open){if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))try{saveFn?.()}catch(err){error(err.message)}return}
- if(e.key==='Escape'){pop.hidden=true;tip.hidden=true;if(document.body.classList.contains('fullscreen'))$('[data-act=expand]').click();if(!$('#search').hidden)$('[data-act=search]').click()}
+ if(e.key==='Escape'&&workspacePage==='gantt'){
+  tip.hidden=true;
+  if(!pop.hidden){pop.hidden=true;return}
+  if(document.body.classList.contains('large-chat-open'))return setAssistant(false);
+  if(largePanelOpen&&p.tasks.length>60)return setLargePanel(false);
+  if(!$('#search').hidden&&p.tasks.length<=60)return $('[data-act=search]').click();
+  if(document.body.classList.contains('fullscreen'))$('[data-act=expand]').click();
+ }
  if(workspacePage!=='gantt'||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.target.isContentEditable)return
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();back(e.shiftKey)}
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'&&!isFlat()){
+  e.preventDefault();
+  $('[data-act=foldall]')?.click();
+ }
  if(e.key==='Insert')edit()
 })
 $('#search').oninput=e=>{query=e.target.value.trim();render();board.scrollTop=0}
@@ -696,7 +803,7 @@ board.onpointermove=e=>{
  }
  let b=e.target.closest('.bar'),row=e.target.closest('[data-row]'),id=b?.dataset.id||row?.dataset.row
  if(oldRow!==id){$$('.hot').forEach(x=>x.classList.remove('hot'));if(id)$$('[data-row="'+id+'"]').forEach(x=>x.classList.add('hot'));oldRow=id}
- if(!b||e.pointerType==='touch'){tip.hidden=true;return}
+ if((!b&&!e.target.closest('.tree'))||e.pointerType==='touch'){tip.hidden=true;return}
  let a=calc.by.get(+id)
  showTip(e.clientX,e.clientY,'<b>'+esc(a.name)+'</b>'+short(a.s)+' تا '+short(a.f)+' · '+progress(a)+'<br>'+esc(a.owner||'')+(a.tf!=null?' · شناوری '+nf(a.tf)+' روز':'')+(a.warnings.length?'<p class="danger">'+esc(a.warnings[0])+'</p>':'')+info(p.tasks.length>60?'برای مشاهده جزئیات کلیک کنید':'برای ویرایش کلیک کنید'))
 }
@@ -723,13 +830,13 @@ board.addEventListener('pointerdown',e=>{
  if(!b&&e.target.closest('#plot,#timehead')&&e.button===0){
  pan={x:e.clientX,old:shift,pixel:scaleW,started:false};$('#timeline').setPointerCapture(e.pointerId);return
  }
- if(!b||e.button!==0||b.classList.contains('summary'))return
+ if(!b||e.button!==0||b.classList.contains('summary')||(!scenario&&window.JWGanttHost?.initial.editable===false))return
  let a=calc.by.get(+b.dataset.id)
  if(a.actual!=null||['fixed','end'].includes(a.constraint))return
  b.setPointerCapture(e.pointerId)
  drag={a,el:b,x:e.clientX,l:parseFloat(b.style.left),width:b.offsetWidth,resize:e.target.classList.contains('end')}
 })
-board.onpointercancel=()=>{pan=null;drag=null;render()}
+board.onpointercancel=()=>{board.classList.remove('resizing');pan=null;drag=null;render()}
 board.onpointerup=()=>{pan=null;
  if(!drag)return
  let d=drag;drag=null;if(!d.active)return
@@ -1028,6 +1135,6 @@ function simulate(){
   }catch(e){wait.remove();if(h?.intent==='edit'||h?.intent==='delay'||h?.intent==='create')lastOutcome='تغییری ثبت نشد. '+(e.message||'محاسبه انجام نشد.');append('answer',e.message||'درخواست کامل نشد.','نیاز به بررسی');F.add(run,'response','خطای پردازش',null,{error:e.message},{status:'error'});F.finish(run,'error')}
   finally{if(run?.status==='running')F.finish(run);busy=false;fit();if(service)status()}
  })
- input.addEventListener('input',fit);input.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy&&input.value.trim())form.requestSubmit()}});
- window.addEventListener('jwprojectchange',()=>{for(const [k,rows] of sessionDecisions)sessionDecisions.set(k,rows.filter(d=>d.data.decision!=='در انتظار تأیید'));dismiss('پروژه تغییر کرد');messages.replaceChildren();turns=[];previous='';lastReply=null;lastOutcome='';show(false)});$('#gchat-collapse').addEventListener('click',()=>show(false));history.addEventListener('click',()=>show(true));window.JWRagUI.bind(currentRag,()=>queueRag(true),local,ragBadge);F.bind(q=>{if(busy)return false;input.value=q;form.requestSubmit();return true},()=>{setPage('gantt');if(p.tasks.length>60&&!document.body.classList.contains('large-chat-open')){document.body.classList.add('large-chat-open');updateWorkspaceHeader();render()}show(true)});fit();status();queueRag(true)
+ input.addEventListener('input',fit);input.addEventListener('keydown',e=>{if(e.key==='Escape')return;e.stopPropagation();if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!busy&&input.value.trim())form.requestSubmit()}});
+ window.addEventListener('jwprojectchange',()=>{for(const [k,rows] of sessionDecisions)sessionDecisions.set(k,rows.filter(d=>d.data.decision!=='در انتظار تأیید'));dismiss('پروژه تغییر کرد');messages.replaceChildren();turns=[];previous='';lastReply=null;lastOutcome='';show(false)});$('#gchat-collapse').addEventListener('click',()=>setAssistant(false));history.addEventListener('click',()=>show(true));window.JWRagUI.bind(currentRag,()=>queueRag(true),local,ragBadge);F.bind(q=>{if(busy)return false;input.value=q;form.requestSubmit();return true},()=>{setPage('gantt');setAssistant(true);show(true)});fit();status();queueRag(true)
 })()

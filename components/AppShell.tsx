@@ -388,6 +388,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  const ganttPage = /^\/projects\/[^/]+\/gantt\/?$/.test(pathname);
   const showAssistant = pathname !== '/knowledge' && pathname !== '/ask';
   const projectList = [...(state?.projects ?? []), ...(state?.portalProjects ?? [])];
   const selectedProjectId = portalProject?.id || activeProjectId;
@@ -611,7 +612,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Main Viewport */}
-        <main className={`flex-1 min-w-0 p-3.5 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto max-lg:pb-16 ${desktopMenuOpen ? '' : 'lg:pb-16'}`}>
+        <main className={`flex-1 min-w-0 w-full mx-auto ${ganttPage ? 'px-1.5 sm:px-3' : 'p-3.5 sm:p-6 lg:p-7 max-w-[1440px]'} max-lg:pb-16 ${desktopMenuOpen ? '' : 'lg:pb-16'}`}>
           {loading && !state ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-8 w-56 bg-slate-200 rounded-lg" />

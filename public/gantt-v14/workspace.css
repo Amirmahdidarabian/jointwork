@@ -1,0 +1,161 @@
+@media screen {
+  body:not(.printing):not(.fullscreen) #app {
+    display:flex;
+    min-height:340px;
+    background:white;
+  }
+
+  #app header {
+    min-height:48px;
+    height:auto;
+    padding:6px 12px;
+    gap:8px;
+    flex-wrap:wrap;
+    font-size:13px;
+  }
+  .brand,.brand + .sep {display:none}
+  #app header button {height:33px;padding-inline:10px}
+  #app .history button {width:30px;padding:0}
+  #app #project {font-size:15px;max-width:30%;padding:0 4px;gap:6px}
+  #project span {min-width:0;white-space:nowrap}
+  .workspace-tabs {margin-inline:6px}
+  #app .workspace-tabs button {font-size:13px}
+  #toggle-large-chat[aria-expanded=true], [data-act=density][aria-pressed=true] {
+    color:#086455;background:#e6f5f1;
+  }
+  .viewer-note {padding:4px 12px;background:#fff8df;color:#714d12;font-size:12px}
+  body:not(.printing) #app #gantt-page {margin:0;border:0;border-radius:0;box-shadow:none}
+  #app .tools {
+    padding:5px 10px;
+    min-height:43px;
+    flex-wrap:wrap;
+    gap:5px;
+  }
+  #app .cluster {gap:3px;min-width:0;max-width:100%;overflow-x:auto}
+  #app .cluster button {height:31px;gap:5px;font-size:13px;flex-shrink:0}
+  #app .cluster .sep {margin:0 4px}
+  #app .cluster .zoom {margin:0}
+  #app .cluster .zoom button {height:29px}
+  #app .cluster .zoom button:not(#scale) {width:30px}
+  #app .cluster .zoom #scale {min-width:69px}
+  .table-mode > :not([data-act=expand]) {display:none}
+  #app #board {--th:52px;--grid:#e8eef2;--holiday:#f6f9fa}
+  #app #timehead .cell {height:26px;font-size:13px}
+  #app #timehead .cell.lower {top:26px;height:25px;font-size:12px}
+  #app #head {font-size:13px}
+  #app #head .col {font-size:13px}
+  #app .r .no {width:32px;font-size:12px;color:#62768a}
+  #app .r .tree {font-size:13.5px;line-height:1.55;gap:5px;text-align:right}
+  #app .r .tree > span:last-child {padding:0}
+  #app .r .name {gap:4px}
+  #app .r .more {position:static;width:24px;height:26px;flex:none;display:inline-flex}
+  #app .r .av {height:23px;width:23px;font-size:11px}
+  #app #body .col {font-size:13px;color:#33495e;border-right:1px solid #eef2f5}
+  #app .r.group,#app .lane.group {background:#f0f5f8}
+  #app .r.hot,#app .lane.hot,#app .r:focus-within {background:#e5f5f1}
+  #app .bar:not(.mile,.summary) {border-radius:4px;outline:1px solid #0b48521c}
+  #app .bar .percent {font-size:11px;line-height:1}
+  #app .bar.summary {cursor:pointer}
+  #app #foot {min-height:32px;padding:4px 12px;font-size:12px}
+  #foot button {height:26px}
+  body:not(.large-chat-open) #gantt-chat {display:none}
+  body.large-chat-open:not(.fullscreen):not(.printing) #app #gantt-chat {
+    position:absolute;
+    inset:0 auto 0 0;
+    z-index:12;
+    width:min(390px,100%);
+    margin:0;
+    padding:0;
+    background:white;
+    border:0;
+    border-right:1px solid #d6e0e5;
+    border-radius:0;
+    box-shadow:6px 0 22px #2038491f;
+    overflow:auto;
+  }
+  #app .gchat-inner {height:100%;gap:0}
+  #app #gchat-panel {display:flex!important;flex-direction:column;flex:1;min-height:112px;border:0;box-shadow:none}
+  #app .gchat-panel-head {height:45px;padding:0 12px;flex:none}
+  #app #gchat-collapse {display:inline-flex!important}
+  #app #gchat-history {display:none}
+  #app #gchat-messages {min-height:0;max-height:none;overflow:auto}
+  #app .gchat-composer {margin:10px}
+  #app #large-panel {max-height:36dvh;overflow:auto}
+}
+@media screen and (max-width:960px) {
+  #app header {gap:4px;padding:5px 8px}
+  #app #project {flex:1 1 98px;max-width:none;min-width:0;font-size:13px}
+  #app header button {padding-inline:6px}
+  #app header .fill {display:none}
+  #app .workspace-tabs {margin:0;flex:1 1 auto}
+  #app .cluster {flex:1 1 100%;justify-content:space-between}
+  #app .cluster .sep {display:none}
+  #app .tools {padding:4px 6px}
+  #app .cluster.left {border:0;padding:0}
+  #app .r .more {opacity:.85}
+  #app .r .tree {font-size:13px}
+  #app #foot {overflow-x:auto;white-space:nowrap;gap:10px;padding-inline:6px}
+}
+@media screen and (max-width:520px) {
+  #app .workspace-tabs button {padding-inline:5px;font-size:12px}
+  #app .cluster button {font-size:12px;padding-inline:5px}
+  #app .cluster button:is([data-act=search],[data-act=next],[data-act=prev],[data-act=expand]) {width:28px}
+  #app .cluster [data-act=critical], #app .cluster [data-act=scenario] {font-size:0;gap:0}
+  #app .cluster .zoom button:not(#scale) {width:24px}
+  #app .cluster .zoom #scale {min-width:60px}
+  #app .cluster button:is([data-act=critical],[data-act=scenario]) {width:30px}
+  #app .cluster.right:has(#search:not([hidden])) button:not([data-act=search]) {display:none}
+  #app #search {flex:1}
+  #app .r .more {width:21px}
+  #app .r .name {gap:2px}
+  #app #body .r .tree .task-title {font-size:13px}
+}
+
+@media screen {
+  #app #timehead .cell.edge-cut > span::after {content:""}
+  #app #timehead .cell.edge-cut > span {text-overflow:clip}
+  #app .r .tree:focus-visible {outline-offset:-2px}
+  #app #timehead .cell.lower {direction:ltr;font-variant-numeric:tabular-nums}
+  #app .bar .end {max-width:38%}
+  #app .bar .percent {max-width:100%;overflow:hidden;white-space:nowrap}
+  #app .bar:not(.mile,.summary) .progress {border-radius:4px}
+  #app #gantt-chat .gchat-panel {position:static;max-height:none}
+  #app #rail-split {
+    width:10px;height:100%;position:absolute;left:0;top:0;z-index:5;
+    cursor:col-resize;touch-action:none;display:grid;place-items:center;
+    padding:0;border:0;border-radius:0;
+  }
+  #rail-split::after {
+    content:"";width:2px;height:16px;border-inline:1px solid #95a7b6;
+  }
+  #rail-split:hover,#rail-split:focus-visible {background:#d6f1e9}
+  #app #head .col:last-of-type {padding-left:12px}
+  #app #head .name {padding-left:12px}
+  #app #board.resizing {user-select:none;cursor:col-resize}
+  #board.resizing::after {
+    content:"";position:fixed;inset:0 auto 0 var(--preview-x);
+    width:2px;background:#087c6b;z-index:10;pointer-events:none;
+  }
+}
+
+@media screen {
+  #app .r.execution-overdue .tree {color:var(--text)}
+  #app .bar.execution-overdue,#app .bar.execution-conflict {
+    outline-width:1px!important;
+    outline-offset:0;
+  }
+  #app #timehead .cell > span {text-overflow:clip}
+  #app #body .r .tree .task-title {min-width:0}
+  #app .roomy:not(.inline-details) #body .r .tree .task-title {
+    display:-webkit-box;
+    -webkit-line-clamp:2;
+    -webkit-box-orient:vertical;
+    line-height:1.45;
+    white-space:normal;
+    overflow:hidden;
+    overflow-wrap:anywhere;
+  }
+  #app .cluster button:focus-visible {outline-offset:-2px}
+  #app .cluster button:focus:not(:focus-visible) {outline:0}
+  #app .bar:focus-visible {box-shadow:0 0 0 2px #164969}
+}
