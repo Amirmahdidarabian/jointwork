@@ -1385,7 +1385,7 @@ function normalizeSuggestedTaskList(
     })
     .filter((x): x is SuggestedPhaseTaskItem => x !== null);
 
-  return filterDuplicateSuggestedTasks(mapped, existingTaskTitles).slice(0, 14);
+  return filterDuplicateSuggestedTasks(mapped, existingTaskTitles).slice(0, 40);
 }
 
 export async function suggestPhaseTasksWithRag(params: {
@@ -1416,9 +1416,14 @@ export async function suggestPhaseTasksWithRag(params: {
   }));
 
   const isExecution = rag.detectedStage === 'execution';
+  const hasExisting = params.existingTaskTitles.length > 0;
   const countGuidance = isExecution
-    ? `بین ${Math.max(4, Math.min(12, rag.chunks.length + 2))} تا ${Math.max(6, Math.min(12, rag.chunks.length * 2))} فعالیت اجرایی منظم و پوشش‌دهنده همه بخش‌های کارگاهی انتخاب‌شده`
-    : 'بین ۴ تا ۷ فعالیت الزامی و تخصصی دقیقاً متناسب با این فاز';
+    ? hasExisting
+      ? 'هیچ تعداد ثابت یا از پیش تعیین‌شده‌ای وجود ندارد. بر اساس مقیاس واقعی پروژه، بخش‌های کارگاهی انتخاب‌شده و کارهای از پیش ثبت‌شده، دقیقاً هر تعداد فعالیت اجرایی غیرتکراری که واقعاً جا افتاده و برای تکمیل کامل این فاز لازم است تولید کن (بدون حشو و بدون حذف هیچ فعالیت ضروری).'
+      : 'هیچ تعداد ثابت یا از پیش تعیین‌شده‌ای وجود ندارد. بر اساس مقیاس، پیچیدگی و محدوده واقعی پروژه و بخش‌های کارگاهی انتخاب‌شده، دقیقاً هر تعداد فعالیت اجرایی غیرتکراری که برای پوشش کامل این فاز لازم است تولید کن (برای پروژه کوچک‌تر فهرست خلاصه‌تر و برای پروژه بزرگ‌تر فهرست کامل‌تر بساز؛ بدون حشو و بدون حذف هیچ فعالیت ضروری).'
+    : hasExisting
+      ? 'هیچ تعداد ثابت یا از پیش تعیین‌شده‌ای وجود ندارد. بر اساس ضابطه ۸۵۵، نشریه ۵۵، مقررات ملی ساختمان و مشخصات همین پروژه، تنها فعالیت‌های تخصصی و غیرتکراری را که هنوز در این فاز ثبت نشده‌اند و واقعاً برای تکمیل این فاز ضروری‌اند پیشنهاد بده (اگر چیزی جا افتاده دقیقاً همان‌ها را بده، بدون حشو).'
+      : 'هیچ تعداد ثابت یا از پیش تعیین‌شده‌ای وجود ندارد. بر اساس ضابطه ۸۵۵، نشریه ۵۵، مقررات ملی ساختمان و مقیاس و پیچیدگی واقعی همین پروژه، دقیقاً هر تعداد فعالیت تخصصی و غیرتکراری که برای پوشش کامل این فاز لازم است تولید کن (برای پروژه کوچک‌تر فهرست خلاصه‌تر و برای پروژه بزرگ‌تر فهرست کامل‌تر بساز؛ فقط به نمونه‌های پایه RAG محدود نشو و حشو تولید نکن).';
 
   const existingListText =
     params.existingTaskTitles.length > 0
@@ -1560,7 +1565,7 @@ ${rag.formattedPromptContext}
           },
         },
       },
-      { preferFast: true, timeoutMs: 15_000, totalBudgetMs: 40_000, maxAttempts: 4 }
+      { preferFast: true, timeoutMs: 22_000, totalBudgetMs: 55_000, maxAttempts: 4 }
     );
 
     const text = response.text;

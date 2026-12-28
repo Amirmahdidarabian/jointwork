@@ -1371,7 +1371,7 @@ export function retrieveConstructionRagContext(params: {
   }
 
   // For execution, return all matching execution work packages (up to 10) in construction sequence
-  const limit = params.topK ?? (detectedStage === 'execution' ? 10 : 4);
+  const limit = params.topK ?? (detectedStage === 'execution' ? 10 : 8);
   const chunks = scored
     .sort((a, b) => {
       // Preserve logical construction sequence for execution chunks once filtered, while still weighting score
