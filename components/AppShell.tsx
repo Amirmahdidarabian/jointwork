@@ -612,7 +612,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Main Viewport */}
-        <main className={`flex-1 min-w-0 w-full mx-auto ${ganttPage ? 'px-1.5 sm:px-3' : 'p-3.5 sm:p-6 lg:p-7 max-w-[1440px]'} max-lg:pb-16 ${desktopMenuOpen ? '' : 'lg:pb-16'}`}>
+        <main className={`flex-1 min-w-0 w-full mx-auto ${ganttPage ? 'p-0 flex flex-col min-h-0' : `p-3.5 sm:p-6 lg:p-7 max-w-[1440px] max-lg:pb-16 ${desktopMenuOpen ? '' : 'lg:pb-16'}`}`}>
           {loading && !state ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-8 w-56 bg-slate-200 rounded-lg" />
@@ -640,14 +640,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </main>
       </div>
-      <div className="fixed bottom-0 right-3 sm:right-4 z-40 flex items-end gap-2">
-        {showAssistant && <KnowledgeAssistant key={pathname + activeProjectId} pathname={pathname} id={activeProjectId}/>}
-        <Link href="/settings" aria-label="تنظیمات" title="تنظیمات"
-          aria-current={pathname === '/settings' ? 'page' : undefined}
-          className="jw-bottom-action">
-          <Settings size={23} aria-hidden="true" />
-        </Link>
-      </div>
+      {!ganttPage && (
+        <div className="fixed bottom-0 right-3 sm:right-4 z-40 flex items-end gap-2">
+          {showAssistant && <KnowledgeAssistant key={pathname + activeProjectId} pathname={pathname} id={activeProjectId}/>}
+          <Link href="/settings" aria-label="تنظیمات" title="تنظیمات"
+            aria-current={pathname === '/settings' ? 'page' : undefined}
+            className="jw-bottom-action">
+            <Settings size={23} aria-hidden="true" />
+          </Link>
+        </div>
+      )}
     </div>
   );
 }
