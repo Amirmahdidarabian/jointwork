@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import BuildingDesign from '@/components/BuildingDesign';
 import { useParams } from 'next/navigation';
 import {
   CheckCircle2,
@@ -128,7 +129,9 @@ export default function ProjectBimPage() {
   const projectId = params?.id || '';
   const { state, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
-  const [activeTab, setActiveTab] = useState<'viewer' | 'compare' | 'rates' | 'estimate'>('viewer');
+  type Tab = 'design' | 'viewer' | 'compare' | 'rates' | 'estimate';
+  const [chosenTab, setActiveTab] = useState<Tab | null>(null);
+  const [designLoaded, setDesignLoaded] = useState(false);
   const [expandedWorkbench, setExpandedWorkbench] = useState<boolean>(false);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
 
@@ -279,6 +282,15 @@ export default function ProjectBimPage() {
     [state?.decisions, projectId]
   );
 
+  const activeTab = chosenTab ?? (versions.length ? 'viewer' : 'design');
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'design' && !params.has('versionId')) setActiveTab('design');
+  }, [projectId]);
+  useEffect(() => {
+    if (activeTab === 'design' && project) setDesignLoaded(true);
+  }, [activeTab, project]);
+
   const openedLink = useRef('');
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -286,11 +298,38 @@ export default function ProjectBimPage() {
     const element = params.get('elementId');
     if (!element || !version || !version.elements.some(e => e.globalId === element) || openedLink.current === window.location.href) return;
     openedLink.current = window.location.href;
+    setActiveTab('viewer');
     setSelectedVersionId(version.id);
     setSelectedIds([element]);
     setIsolatedIds([element]);
   }, [versions]);
   const activeVersion = versions.find((v) => v.id === selectedVersionId) || versions[0] || null;
+  // A BIM revision number is per discipline. Match the actual file revision instead.
+  const sourceRevision = state?.files.find(file =>
+    file.projectId === projectId && file.id === activeVersion?.fileId
+  )?.versions.find(v => v.fileName === activeVersion?.fileName && v.uploadedAt === activeVersion.uploadedAt);
+  const restoreUrl = activeVersion?.fileId && sourceRevision && sourceRevision.fileName === 'building-design.ifc'
+    ? '/api/files/' + encodeURIComponent(activeVersion.fileId) + '?version=' + sourceRevision.version
+    : null;
+  const restoreId = activeVersion?.id;
+  const [restoreFailure, setRestoreFailure] = useState('');
+  useEffect(() => {
+    if (activeTab !== 'viewer' || !restoreId || !restoreUrl || liveIfcMeshesByVersion[restoreId]) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setRestoreFailure('');
+    void (async () => {
+      const response = await apiFetch(restoreUrl, { signal });
+      if (!response.ok) throw new Error('IFC unavailable');
+      const blob = await response.blob();
+      if (signal.aborted) return;
+      const { meshes } = await parseIfcInBrowserWithWebIfc(new File([blob], 'building-design.ifc'));
+      if (!meshes.length) throw new Error('Missing IFC meshes');
+      if (!signal.aborted) setLiveIfcMeshesByVersion(prev => ({ ...prev, [restoreId]: meshes }));
+    })().catch(() => { if (!signal.aborted) setRestoreFailure(restoreId); });
+    return () => controller.abort();
+  }, [activeTab, restoreId, restoreUrl, apiFetch, liveIfcMeshesByVersion]);
+
   const activeVersionKey = activeVersion ? `${activeVersion.id}:${activeVersion.elements.length}` : '';
   const activeDraft = draftState && draftState.versionKey === activeVersionKey ? draftState : null;
   const displayedElements = useMemo(
@@ -1570,6 +1609,7 @@ export default function ProjectBimPage() {
             aria-label="بخش‌های BIM"
           >
             {[
+              { key: 'design', label: 'طراحی ساختمان', icon: Building2 },
               { key: 'viewer', label: 'مدل و ترسیم', icon: Cuboid },
               { key: 'compare', label: 'مقایسه نسخه‌ها', icon: GitCompare },
               { key: 'rates', label: 'فهرست‌بها', icon: FileSpreadsheet },
@@ -1582,7 +1622,8 @@ export default function ProjectBimPage() {
                   key={tab.key}
                   type="button"
                   data-testid={`bim-main-tab-${tab.key}`}
-                  onClick={() => setActiveTab(tab.key as typeof activeTab)}
+                  aria-pressed={active}
+                  onClick={() => setActiveTab(tab.key as Tab)}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
                     active
                       ? 'bg-[#0F2537] text-white'
@@ -1606,7 +1647,7 @@ export default function ProjectBimPage() {
           </nav>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 max-w-full">
+        {activeTab !== 'design' && <div className="flex flex-wrap items-center gap-2 max-w-full">
           <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px] shrink-0">
             <button
               type="button"
@@ -1645,13 +1686,37 @@ export default function ProjectBimPage() {
             <FilePlus2 className="w-3.5 h-3.5" />
             <span>پروژه جدید</span>
           </button>
-        </div>
+        </div>}
       </div>
 
       {pageError && (
         <div className="mb-3">
           <ErrorBanner message={pageError} />
         </div>
+      )}
+
+      {/* Keep the same WebGL context and draft across tab switches. */}
+      {(designLoaded || activeTab === 'design') && (
+        <div hidden={activeTab !== 'design'}>
+          <BuildingDesign
+            key={JSON.stringify([state.currentUser.id, projectId])}
+            projectId={projectId}
+            projectTitle={project.title}
+            userId={state.currentUser.id}
+            canPublish={canManageBim}
+            dirty={isDirty}
+            busy={busy}
+            publish={async payload => {
+              const ok = await handleUploadModalFile(payload);
+              if (ok) setActiveTab('viewer');
+              return ok;
+            }}
+          />
+        </div>
+      )}
+
+      {activeTab === 'viewer' && restoreFailure === restoreId && (
+        <ErrorBanner message="هندسهٔ اصلی IFC بازیابی نشد. نمایش فعلی تقریبی است." />
       )}
 
       {/* TAB 1: Compact Viewport (Default) + CSS-Expanded Archicad-Style Workbench (ONE Persistent Viewport) */}

@@ -56,6 +56,12 @@ const IFC_PRODUCT_CODES = [
   { key: 'IFCWINDOW', label: 'IfcWindow' },
   { key: 'IFCROOF', label: 'IfcRoof' },
   { key: 'IFCSTAIR', label: 'IfcStair' },
+  { key: 'IFCFURNITURE', label: 'IfcFurniture' },
+  { key: 'IFCSANITARYTERMINAL', label: 'IfcSanitaryTerminal' },
+  { key: 'IFCBUILDINGELEMENTPROXY', label: 'IfcBuildingElementProxy' },
+  { key: 'IFCCOVERING', label: 'IfcCovering' },
+  { key: 'IFCRAILING', label: 'IfcRailing' },
+  { key: 'IFCSPACE', label: 'IfcSpace' },
 ] as const;
 
 export async function parseIfcInBrowserWithWebIfc(file: File): Promise<WebIfcParseResult> {

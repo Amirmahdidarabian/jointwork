@@ -613,7 +613,7 @@ export function computeElementTakeoffValue(
   const [w, h, d] = dimensions.map((n) => Math.max(0.05, Number(n) || 0.1)) as [number, number, number];
   const lower = ifcType.toLowerCase();
 
-  if (lower.includes('door') || lower.includes('window') || lower.includes('opening')) {
+  if (/door|window|opening|furniture|sanitaryterminal|buildingelementproxy/.test(lower)) {
     return {
       quantityType: 'count',
       originalUnit: 'EA',
@@ -629,7 +629,7 @@ export function computeElementTakeoffValue(
       value: Math.max(0.05, Math.round(w * h * d * 100) / 100),
     };
   }
-  if (lower.includes('slab') || lower.includes('roof') || lower.includes('floor')) {
+  if (/slab|roof|floor|covering|^ifcspace$/.test(lower)) {
     return {
       quantityType: 'area',
       originalUnit: 'm2',
