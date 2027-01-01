@@ -12,14 +12,13 @@ import {
 import { useJointwork, useJointworkToast } from './JointworkProvider';
 import { AuthScreen } from './AuthScreen';
 import { ProjectSetupTour } from './ProjectSetupTour';
-import { HeaderDateTime } from './HeaderDateTime';
 import { HeaderNotifications } from './HeaderNotifications';
 import { WorkspaceTabs, workspaceTabForRoute } from './WorkspaceTabs';
 import { toPersianDigits } from '@/lib/jalali';
 
-const DEFAULT_SIDEBAR_WIDTH = 288;
-const MIN_SIDEBAR_WIDTH = 264;
-const MAX_SIDEBAR_WIDTH = 420;
+const DEFAULT_SIDEBAR_WIDTH = 304;
+const MIN_SIDEBAR_WIDTH = 276;
+const MAX_SIDEBAR_WIDTH = 440;
 const SIDEBAR_WIDTH_KEY = 'jw-sidebar-width';
 
 function clampSidebarWidth(width: number, max = MAX_SIDEBAR_WIDTH) {
@@ -39,7 +38,7 @@ function GlobalToastBanner({ desktopMenuOpen = true }: { desktopMenuOpen?: boole
   return (
     <div
       role="status"
-      className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${desktopMenuOpen ? 'lg:right-[calc(var(--jw-sidebar-width,288px)+4px)]' : 'lg:bottom-14'} ${
+      className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium max-w-md ${desktopMenuOpen ? 'lg:right-[calc(var(--jw-sidebar-width,304px)+4px)]' : 'lg:bottom-14'} ${
         toast.tone === 'error'
           ? 'bg-rose-50 border-rose-200 text-rose-800'
           : toast.tone === 'info'
@@ -343,7 +342,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const sidebar = (mobile: boolean) => {
-    return <>
+    const header = (
       <div className="flex items-center px-3 h-12 border-b border-white/10 gap-2 shrink-0">
         <Link href="/" onClick={closeMobileMenu} className="inline-flex items-center gap-2">
           <Boxes className="size-6 text-teal-300" />
@@ -357,10 +356,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <PanelRightClose className="size-4" aria-hidden="true" />
         </button>}
       </div>
-      {state && menu && <WorkspaceNav key={state.currentUser.id + pathname + activeProjectId} menu={menu} pathname={pathname}
-        userId={state.currentUser.id} onNavigate={closeMobileMenu}
-        choose={item => { closeMobileMenu(); setPicker(item); }} />}
-    </>;
+    );
+    if (state && menu) {
+      return <WorkspaceNav key={state.currentUser.id + pathname + activeProjectId} menu={menu} pathname={pathname}
+        userId={state.currentUser.id} onNavigate={closeMobileMenu} header={header}
+        choose={item => { closeMobileMenu(); setPicker(item); }} />;
+    }
+    return header;
   };
 
   if (authStatus === 'loading') {
@@ -405,7 +407,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       style={{ '--jw-sidebar-width': `${visibleSidebarWidth}px` } as React.CSSProperties}>
 
       <aside id="desktop-sidebar" aria-label="منوی اصلی" data-testid="erp-sidebar"
-        className={`hidden ${desktopMenuOpen ? 'lg:flex' : ''} flex-col w-[var(--jw-sidebar-width)] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh pb-14`}>
+        className={`hidden ${desktopMenuOpen ? 'lg:flex' : ''} flex-col w-[var(--jw-sidebar-width)] shrink-0 bg-[#0F2537] text-slate-100 sticky top-0 h-dvh`}>
         {sidebar(false)}
         <div role="separator" tabIndex={0} aria-label="تغییر عرض منو" aria-orientation="vertical" aria-controls="desktop-sidebar"
           aria-valuemin={MIN_SIDEBAR_WIDTH} aria-valuemax={sidebarMaxWidth} aria-valuenow={visibleSidebarWidth}
@@ -421,7 +423,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
       {mobileMenuOpen && (
         <div role="dialog" aria-modal="true" aria-label="منوی اصلی" className="fixed inset-0 z-50 lg:hidden flex">
-          <div ref={mobileDrawerRef} className="jw-mobile-sidebar flex flex-col w-[min(88vw,310px)] h-dvh bg-[#0F2537] text-slate-100 shadow-xl">
+          <div ref={mobileDrawerRef} className="jw-mobile-sidebar flex flex-col w-[min(92vw,320px)] h-dvh bg-[#0F2537] text-slate-100 shadow-xl">
             {sidebar(true)}
           </div>
           <button type="button" tabIndex={-1} aria-label="بستن پس‌زمینه منو" className="flex-1 bg-slate-950/45" onClick={closeMobileMenu} />
@@ -461,7 +463,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {!!projectList.length && <div className="group relative flex h-8 shrink-0 items-center rounded-md border border-slate-200 bg-white transition-colors hover:border-slate-300 hover:bg-slate-50 focus-within:border-[#0E7C7B]">
               <FolderKanban className="pointer-events-none absolute right-1/2 size-3.5 translate-x-1/2 text-slate-500 group-focus-within:text-[#0E7C7B] sm:right-2 sm:translate-x-0" aria-hidden="true" />
               <select aria-label="انتخاب پروژه" title={projectList.find(p => p.id === selectedProjectId)?.title || 'همهٔ پروژه‌ها'}
-                className="jw-project-select h-full min-h-0 w-8 cursor-pointer appearance-none truncate rounded-md bg-transparent py-0 text-[0.76rem] font-normal leading-tight text-transparent outline-none focus-visible:outline-none sm:w-[8.5rem] sm:ps-7 sm:pe-5 sm:text-slate-700"
+                className="jw-project-select h-full min-h-0 w-8 cursor-pointer appearance-none truncate rounded-md bg-transparent py-0 text-[0.76rem] font-normal leading-tight text-transparent outline-none focus-visible:outline-none sm:w-44 md:w-52 sm:ps-7 sm:pe-5 sm:text-slate-700"
                 value={selectedProjectId} onChange={e => handleProjectSwitch(e.target.value)}>
                 <option value="" className="bg-white text-slate-800">همهٔ پروژه‌ها</option>
                 {projectList.map(p => <option key={p.id} value={p.id} className="bg-white text-slate-800">{p.title}</option>)}
@@ -490,8 +492,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </nav>
           </div>
-
-          <HeaderDateTime />
 
           <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
 
@@ -641,7 +641,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
       {!ganttPage && (
-        <div className="fixed bottom-0 right-3 sm:right-4 z-40 flex items-end gap-2">
+        <div className={`fixed bottom-0 z-40 flex items-end gap-2 right-3 sm:right-4 ${desktopMenuOpen ? 'lg:right-[4.5rem]' : 'lg:right-4'}`}>
           {showAssistant && <KnowledgeAssistant key={pathname + activeProjectId} pathname={pathname} id={activeProjectId}/>}
           <Link href="/settings" aria-label="تنظیمات" title="تنظیمات"
             aria-current={pathname === '/settings' ? 'page' : undefined}

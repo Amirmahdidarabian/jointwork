@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Activity, Award, Bell, BookOpen, Briefcase, Building2, ChartNoAxesGantt, CheckSquare,
-  ChevronDown, ChevronLeft, ClipboardCheck, ClockAlert, Cuboid, FileCheck2, FileText,
+  ChevronLeft, ClipboardCheck, ClockAlert, Cuboid, FileCheck2, FileText,
   FlaskConical, FolderKanban, FolderOpen, GitBranch, House, LayoutDashboard,
   MessageSquare, Mic, Network, Search, Settings, ShieldCheck, ShoppingCart,
   Star, UserPlus, Users, X, type LucideIcon,
@@ -43,43 +43,50 @@ export function navigation(state: JointworkState, id: string, can: Can) {
       choices: !global && choices.length > 1 ? choices : undefined,
     }];
   };
-  const portal = state.portalProjects ?? [];
-  const onlyPortal = !projects.length && portal.length > 0;
-  const primary: Destination[] = [
-    { label: 'خانه', icon: House, href: '/' + scope, words: 'امروز داشبورد' },
-    { label: 'کارتابل من', icon: Briefcase, href: '/workspace', words: 'کارهای من شخصی وظایف' },
-  ];
-  if (!onlyPortal) primary.push({ label: 'پروژه‌ها', icon: FolderKanban, href: '/projects' });
-  if (projects.length) primary.push(
-    { label: 'بررسی و تأیید', icon: ClipboardCheck, href: '/approvals' + scope, count: reviewQueue(state, id).count },
-  );
   const buying = (pid: string) => can(pid, 'manage_procurement') || can(pid, 'verify_invoices');
   const meetings = (pid: string) => can(pid, 'access_meetings');
   const admin = (pid: string) => can(pid, 'manage_roles');
   const approvals = (pid: string) => can(pid, 'approve_changes');
   const discrepancies = state.procurementDiscrepancies.filter(d =>
     d.status !== 'resolved' && (!id || d.projectId === id) && buying(d.projectId)).length;
+  const portal = state.portalProjects ?? [];
+  const onlyPortal = !projects.length && portal.length > 0;
+  const primary: Destination[] = onlyPortal
+    ? [
+        { label: 'خانه', icon: House, href: '/' + scope, words: 'امروز داشبورد' },
+        { label: 'کارتابل من', icon: Briefcase, href: '/workspace', words: 'کارهای من شخصی وظایف' },
+      ]
+    : [
+        { label: 'پروژه‌ها', icon: FolderKanban, href: '/projects', words: 'تعریف ایجاد پروژه جدید ساخت' },
+        ...tool('نمای کلی پروژه', LayoutDashboard, '/projects/{id}', { words: 'داشبورد وضعیت شناسنامه' }),
+        ...tool('اعضای پروژه', Users, '/projects/{id}/team', { words: 'تیم چیدمان نیروها اعضا' }),
+        ...tool('کارها و فازها', CheckSquare, '/projects/{id}/tasks', { words: 'فعالیت وظیفه تسک WBS' }),
+        ...tool('نمودار گانت', ChartNoAxesGantt, '/projects/{id}/gantt', { words: 'زمان بندی برنامه مسیر بحرانی' }),
+        ...tool('مدل BIM و متره', Cuboid, '/projects/{id}/bim', { words: 'نمایشگر IFC طراحی برآورد' }),
+        ...tool('خرید و انبار', ShoppingCart, '/projects/{id}/procurement', {
+          allowed: buying, count: discrepancies, words: 'فاکتور مصالح تدارکات هزینه',
+        }),
+        ...(projects.length ? [{
+          label: 'بررسی و تأیید', icon: ClipboardCheck, href: '/approvals' + scope,
+          count: reviewQueue(state, id).count, words: 'تایید کنترل تغییرات گزارش',
+        }] : []),
+      ];
+  const primaryTitle = onlyPortal ? undefined : 'روند ساخت پروژه';
   const sections: Section[] = [
-    { title: 'مدیریت پروژه', icon: ChartNoAxesGantt, words: 'برنامه و اجرا برنامه ریزی', items: [
-      ...tool('نمای کلی پروژه', LayoutDashboard, '/projects/{id}'),
-      ...tool('کارها و فازها', CheckSquare, '/projects/{id}/tasks', { words: 'فعالیت وظیفه تسک' }),
-      ...tool('نمودار گانت', ChartNoAxesGantt, '/projects/{id}/gantt', { words: 'زمان بندی' }),
+    ...(!onlyPortal ? [{ title: 'میز کار و پیگیری', icon: Briefcase, words: 'خانه داشبورد کارتابل من امروز تاخیر مدیریت پروژه', items: [
+      { label: 'خانه', icon: House, href: '/' + scope, words: 'امروز داشبورد' },
+      { label: 'کارتابل من', icon: Briefcase, href: '/workspace', words: 'کارهای من شخصی وظایف' },
       ...tool('بررسی تأخیر', ClockAlert, '/delay?projectId={id}', { global: '/delay', allowed: pid => can(pid, 'view_activity_logs') }),
-      ...tool('خرید و انبار', ShoppingCart, '/projects/{id}/procurement', {
-        allowed: buying, count: discrepancies, words: 'فاکتور مصالح تدارکات هزینه',
-      }),
-    ]},
-    { title: 'گزارش و اسناد', icon: FolderOpen, words: 'گزارش‌ها و اسناد', items: [
+    ]}] : []),
+    { title: 'گزارش و اسناد', icon: FileText, words: 'گزارش‌ها و اسناد', items: [
       ...tool('گزارش‌ها', FileText, '/projects/{id}/reports', { global: '/reports' }),
       ...tool('جلسات و صوت', Mic, '/projects/{id}/meetings', { allowed: meetings, words: 'مکالمات ضبط' }),
       ...tool('تصمیم‌ها و تغییرات', GitBranch, '/projects/{id}/decisions', { global: '/decisions', words: 'درخواست پرونده' }),
       ...tool('فایل‌ها و اسناد', FolderOpen, '/projects/{id}/files'),
       ...tool('شواهد اسناد', FileCheck2, '/projects/{id}/files/evidence', { allowed: pid => can(pid, 'manage_files') }),
-      ...tool('مدل BIM و متره', Cuboid, '/projects/{id}/bim', { words: 'نمایشگر IFC' }),
     ]},
-    { title: 'تیم و ارتباطات', icon: Users, words: 'تیم و دسترسی‌ها', items: [
+    { title: 'تیم و ارتباطات', icon: Users, words: 'تیم و دسترسی‌ها سازمان', items: [
       ...(projects.length ? [{ label: 'گفت‌وگو', icon: MessageSquare, href: '/chat', words: 'چت پیام' }] : []),
-      ...tool('اعضای پروژه', Users, '/projects/{id}/team'),
       ...tool('چارت سازمانی', Network, '/projects/{id}/organization'),
       ...tool('جدول مسئولیت‌ها', ClipboardCheck, '/projects/{id}/team/responsibilities', { allowed: approvals }),
       { label: 'بانک افراد', icon: Building2, href: '/teams' + scope },
@@ -116,7 +123,7 @@ export function navigation(state: JointworkState, id: string, can: Can) {
     { label: 'تنظیمات', icon: Settings, href: '/settings' },
     { label: 'اعلان‌ها', icon: Bell, href: '/notifications' },
   ];
-  return { primary, sections: visible, actions, all };
+  return { primary, primaryTitle, sections: visible, actions, all };
 }
 
 type Menu = ReturnType<typeof navigation>;
@@ -134,21 +141,39 @@ export function activeLink(menu: Menu, pathname: string) {
   return primary?.href;
 }
 
-export function WorkspaceNav({ menu, pathname, userId, onNavigate, choose }: {
+export function WorkspaceNav({ menu, pathname, userId, onNavigate, choose, header }: {
   menu: Menu; pathname: string; userId: string; onNavigate: () => void;
-  choose: (item: Destination) => void;
+  choose: (item: Destination) => void; header?: React.ReactNode;
 }) {
   const active = activeLink(menu, pathname);
-  const section = menu.sections.find(g => g.items.some(i => i.href === active));
-  const [expanded, setExpanded] = useState<string | null>(section?.title ?? null);
+  const railOrder = ['گزارش و اسناد', 'تیم و ارتباطات', 'میز کار و پیگیری', 'دانش و ابزارها'];
+  const orderedSections = [...menu.sections].sort((a, b) => {
+    const ai = railOrder.indexOf(a.title);
+    const bi = railOrder.indexOf(b.title);
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+  });
+  const primaryDomain: Section = {
+    title: menu.primaryTitle ?? 'خانه و پروژه‌ها',
+    icon: FolderKanban,
+    words: 'روند ساخت پروژه پروژه‌ها برنامه اجرا',
+    items: menu.primary,
+  };
+  const domains: Section[] = [
+    ...(menu.primary.length ? [primaryDomain] : []),
+    ...orderedSections,
+  ];
+  const activeDomainTitle = menu.primary.some(i => i.href === active)
+    ? primaryDomain.title
+    : orderedSections.find(g => g.items.some(i => i.href === active))?.title ?? domains[0]?.title ?? '';
+  const [selectedTitle, setSelectedTitle] = useState<string>(activeDomainTitle);
+  const selectedDomain = domains.find(d => d.title === selectedTitle) ?? domains[0];
   const [query, setQuery] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const term = normalize(query);
   const searching = term.length > 0;
   const matches = (item: Destination) => normalize(item.label + ' ' + (item.words ?? '')).includes(term);
-  const primary = menu.primary.filter(matches);
-  const sections = menu.sections.map(group => ({
+  const searchResults = domains.map(group => ({
     ...group,
     items: normalize(group.title + ' ' + (group.words ?? '')).includes(term) ? group.items : group.items.filter(matches),
   })).filter(group => group.items.length > 0);
@@ -171,7 +196,7 @@ export function WorkspaceNav({ menu, pathname, userId, onNavigate, choose }: {
     window.addEventListener('jointwork-favorites', sync);
     return () => window.removeEventListener('jointwork-favorites', sync);
   }, [key]);
-  const pinned = menu.sections.flatMap(g => g.items).filter(i => favorites.includes(i.label));
+  const pinned = orderedSections.flatMap(g => g.items).filter(i => favorites.includes(i.label));
   function toggle(label: string) {
     const next = favorites.includes(label) ? favorites.filter(x => x !== label) : [...favorites, label];
     window.dispatchEvent(new CustomEvent('jointwork-favorites', { detail: { key, values: next } }));
@@ -195,44 +220,94 @@ export function WorkspaceNav({ menu, pathname, userId, onNavigate, choose }: {
         onClick={() => toggle(item.label)}><Star className="size-4" fill={starred ? 'currentColor' : 'none'} /></button>}
     </div>;
   }
-  return <>
-    <div className="px-3 pt-3 pb-1 shrink-0">
-      <div role="search" aria-label="جست‌وجو در منو" className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 focus-within:border-teal-300">
-        <Search className="size-4 shrink-0 text-teal-300" aria-hidden="true" />
-        <input ref={searchInput} type="search" aria-label="جست‌وجو در منو" placeholder="جست‌وجو در منو…"
-          value={query} onChange={e => updateQuery(e.target.value)}
-          className="min-w-0 flex-1 bg-transparent py-2 text-xs text-white outline-none placeholder:text-slate-400 [&::-webkit-search-cancel-button]:hidden" />
-        {query && <button type="button" aria-label="پاک کردن جست‌وجوی منو" className="rounded-md p-1 text-slate-300 hover:bg-white/10 hover:text-white"
-          onClick={() => { updateQuery(''); searchInput.current?.focus(); }}><X className="size-4" aria-hidden="true" /></button>}
-      </div>
-    </div>
-    <nav ref={navRef} aria-label="ناوبری" className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-2">
-      {!!primary.length && <div className="space-y-0.5">{primary.map(item => row(item))}</div>}
-      {!searching && !!pinned.length && <div className="space-y-0.5 border-t border-white/10 pt-2">
-        <div className="px-2.5 text-[0.75rem] text-slate-400">میان‌برهای من</div>
-        {pinned.map(item => row(item, true, true))}
-      </div>}
-      {!!sections.length && <div className="border-t border-white/10 pt-2 space-y-0.5">
-        {sections.map(group => {
-          const open = searching || expanded === group.title;
-          const Icon = group.icon;
-          return <div key={group.title}>
-            {searching ? <div className="flex items-center gap-2.5 px-2.5 py-1.5 text-[0.75rem] font-medium text-slate-400">
-              <Icon className="size-4 shrink-0" />{group.title}
-            </div> : <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : group.title)}
-              className={`flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs hover:bg-white/8 ${open || section?.title === group.title ? 'bg-white/5 font-semibold text-teal-300' : 'font-medium text-slate-200'}`}>
-              <Icon className="size-4 shrink-0" />{group.title}
-              <ChevronDown className={`ms-auto size-3.5 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
-            </button>}
-            {open && <div className="ms-2 border-s border-white/10 ps-2 space-y-0.5">
-              {group.items.map(item => row(item, true))}
-            </div>}
+  const isPrimaryRail = (domain: Section) => menu.primary.length > 0 && domain.title === primaryDomain.title;
+  return <div className="flex min-h-0 flex-1 flex-row">
+    <nav aria-label="بخش‌های اصلی" data-testid="erp-icon-rail"
+      className="flex w-14 shrink-0 flex-col items-center border-e border-white/10 bg-[#0B1C2A] py-3">
+      <div className="flex flex-col items-center gap-1.5">
+        {domains.map((domain, index) => {
+          const Icon = domain.icon;
+          const selected = !searching && selectedDomain?.title === domain.title;
+          const containsActive = activeDomainTitle === domain.title;
+          const showDivider = index === 0 && isPrimaryRail(domain) && domains.length > 1;
+          return <div key={domain.title} className="flex flex-col items-center">
+            <button type="button"
+              aria-label={domain.title}
+              aria-pressed={selected}
+              title={domain.title}
+              onClick={() => {
+                setSelectedTitle(domain.title);
+                if (searching) updateQuery('');
+                if (navRef.current) navRef.current.scrollTop = 0;
+              }}
+              className={`group relative flex size-10 items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 ${
+                selected
+                  ? 'bg-[#0E7C7B] text-white shadow-sm'
+                  : containsActive
+                    ? 'bg-white/10 text-teal-300 hover:bg-white/15'
+                    : 'text-slate-400 hover:bg-white/10 hover:text-white'
+              }`}>
+              <Icon className="size-[19px]" aria-hidden="true" />
+              {!selected && containsActive && (
+                <span aria-hidden="true" className="absolute -start-1 top-1/2 h-4 w-1 -translate-y-1/2 rounded-full bg-teal-300" />
+              )}
+              <span role="tooltip" className="pointer-events-none invisible absolute start-full top-1/2 z-40 ms-2.5 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/10 bg-[#0B1C2A] px-2.5 py-1.5 text-[0.72rem] font-medium text-white opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100">
+                {domain.title}
+              </span>
+            </button>
+            {showDivider && <span aria-hidden="true" className="my-2 h-px w-7 bg-white/15" />}
           </div>;
         })}
-      </div>}
-      {searching && !primary.length && !sections.length && <p role="status" className="px-3 py-4 text-center text-xs text-slate-300">نتیجه‌ای در منو پیدا نشد.</p>}
+      </div>
     </nav>
-  </>;
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#0F2537] pb-14">
+      {header}
+      <div className="px-3 pt-3 pb-1 shrink-0">
+        <div role="search" aria-label="جست‌وجو در منو" className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 focus-within:border-teal-300">
+          <Search className="size-4 shrink-0 text-teal-300" aria-hidden="true" />
+          <input ref={searchInput} type="search" aria-label="جست‌وجو در منو" placeholder="جست‌وجو در منو…"
+            value={query} onChange={e => updateQuery(e.target.value)}
+            className="min-w-0 flex-1 bg-transparent py-2 text-xs text-white outline-none placeholder:text-slate-400 [&::-webkit-search-cancel-button]:hidden" />
+          {query && <button type="button" aria-label="پاک کردن جست‌وجوی منو" className="rounded-md p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+            onClick={() => { updateQuery(''); searchInput.current?.focus(); }}><X className="size-4" aria-hidden="true" /></button>}
+        </div>
+      </div>
+      <nav ref={navRef} aria-label="ناوبری" className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-2">
+        {searching ? (
+          searchResults.length ? (
+            <div className="space-y-2.5">
+              {searchResults.map(group => {
+                const Icon = group.icon;
+                return <div key={group.title} className="space-y-0.5">
+                  <div className="flex items-center gap-2 px-2.5 py-1 text-[0.72rem] font-medium text-teal-300/90">
+                    <Icon className="size-3.5 shrink-0" />{group.title}
+                  </div>
+                  {group.items.map(item => row(item, !isPrimaryRail(group)))}
+                </div>;
+              })}
+            </div>
+          ) : (
+            <p role="status" className="px-3 py-4 text-center text-xs text-slate-300">نتیجه‌ای در منو پیدا نشد.</p>
+          )
+        ) : (
+          <>
+            {selectedDomain && (
+              <div className="space-y-0.5">
+                <div className="px-2.5 pb-1.5 text-[0.75rem] font-semibold text-teal-300">{selectedDomain.title}</div>
+                {selectedDomain.items.map(item => row(item, !isPrimaryRail(selectedDomain)))}
+              </div>
+            )}
+            {!!pinned.length && (
+              <div className="space-y-0.5 border-t border-white/10 pt-2.5">
+                <div className="px-2.5 pb-0.5 text-[0.72rem] text-slate-400">میان‌برهای من</div>
+                {pinned.map(item => row(item, true, true))}
+              </div>
+            )}
+          </>
+        )}
+      </nav>
+    </div>
+  </div>;
 }
 
 export type Picker = 'search' | 'create' | Destination;
