@@ -2,16 +2,25 @@ import type {
   BimComparisonRow,
   BimDrawingSheet,
   BimElementQuantity,
+  BimExtractedSchedule,
   BimImportValidationReport,
   BimModelVersion,
   BimQuantityMapping,
   BimSourceFormat,
+  BimStoryLevel,
   ChangeCostEstimateLine,
   ConstructionStage,
   ScheduleOfRatesCatalog,
   ScheduleOfRatesItem,
 } from './types';
 import { extractIfcGeoreference } from './bimCoordinates';
+import {
+  buildSchedulesFromElementPropertySets,
+  extractIfcSemanticsFromText,
+  normalizeIfcClassName,
+  pickPrimaryIfcQuantity,
+  REVIT_NO_QUANTITIES_WARNING,
+} from './ifcSemantics';
 import { areUnitsEquivalent } from './units';
 
 const SHA256_K = new Uint32Array([
@@ -691,17 +700,21 @@ export function getDefaultBimSheets(
  * Honest IFC STEP parser:
  * - Preserves verifiable GlobalId, IFC class, units, and IfcMapConversion/IfcProjectedCRS.
  * - Detects duplicate GUIDs inside the file instead of silently merging them.
- * - Extracts Qto base quantities (IFCQUANTITYAREA / IFCQUANTITYVOLUME / IFCQUANTITYLENGTH)
- *   independently from geometry-derived values and marks imported elements as read-only IFC references.
+ * - Follows relational IFCRELDEFINESBYPROPERTIES & IFCRELDEFINESBYTYPE graphs (never sequential qtoCursor!)
+ *   to extract exact IfcElementQuantity (BaseQuantities) and IfcPropertySet records per element,
+ *   plus IFCRELCONTAINEDINSPATIALSTRUCTURE for actual Revit storeys and schedule Property Sets.
  */
 export function parseIfcTextSummary(ifcContent: string): {
   schemaVersion: string;
   unitDetected: 'm' | 'mm' | 'ft' | 'unknown';
   elements: BimElementQuantity[];
+  stories: BimStoryLevel[];
+  schedules: BimExtractedSchedule[];
   duplicateGuids: string[];
   georeference: ReturnType<typeof extractIfcGeoreference>;
   warnings: string[];
   hasExplicitQuantities: boolean;
+  hasPropertySets: boolean;
   error?: string;
 } {
   const georeference = extractIfcGeoreference(ifcContent);
@@ -710,121 +723,97 @@ export function parseIfcTextSummary(ifcContent: string): {
       schemaVersion: 'UNKNOWN',
       unitDetected: 'unknown',
       elements: [],
+      stories: [],
+      schedules: [],
       duplicateGuids: [],
       georeference,
       warnings: ['ساختار استاندارد ISO-10303-21 در فایل IFC یافت نشد.'],
       hasExplicitQuantities: false,
+      hasPropertySets: false,
       error:
         'ساختار استاندارد ISO-10303-21 در فایل IFC یافت نشد. لطفاً فایل معتبر با پسوند .ifc بارگذاری کنید.',
     };
   }
-  const schemaMatch = ifcContent.match(/FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'/i);
-  const schemaVersion = schemaMatch?.[1] || 'IFC4';
+
+  const semantics = extractIfcSemanticsFromText(ifcContent);
+  const schemaVersion = semantics.schemaVersion;
+  const unitDetected = semantics.units.unitDetected;
   const warnings: string[] = [];
 
-  // Detect declared IFC length unit honestly
-  let unitDetected: 'm' | 'mm' | 'ft' | 'unknown' = 'unknown';
-  if (/IFCSIUNIT\s*\([^)]*\.LENGTHUNIT\.[^)]*\.MILLI\.[^)]*\.METRE\./i.test(ifcContent)) {
-    unitDetected = 'mm';
-  } else if (/IFCSIUNIT\s*\([^)]*\.LENGTHUNIT\.[^)]*\.METRE\./i.test(ifcContent)) {
-    unitDetected = 'm';
-  } else if (/IFCCONVERSIONBASEDUNIT\s*\([^)]*'FOOT'/i.test(ifcContent)) {
-    unitDetected = 'ft';
-  } else {
+  if (unitDetected === 'unknown') {
     warnings.push('واحد طول رسمی (IFCSIUNIT) در فایل IFC مشخص نبود؛ مقادیر بدون واحد معتبر نیازمند بررسی‌اند.');
   }
-
-  // Extract explicit Qto quantities if present in STEP text
-  const qtoValues: Array<{ kind: 'area' | 'volume' | 'length'; name: string; value: number }> = [];
-  const qtoRegex = /#\d+\s*=\s*IFCQUANTITY(AREA|VOLUME|LENGTH)\s*\(\s*'([^']+)'[^,]*,[^,]*,[^,]*,\s*([+-]?\d+(?:\.\d+)?)/gi;
-  let qMatch: RegExpExecArray | null;
-  while ((qMatch = qtoRegex.exec(ifcContent)) !== null && qtoValues.length < 200) {
-    const val = Number(qMatch[3]);
-    if (Number.isFinite(val) && val > 0) {
-      qtoValues.push({
-        kind: qMatch[1].toLowerCase() as 'area' | 'volume' | 'length',
-        name: qMatch[2],
-        value: Math.round(val * 1000) / 1000,
-      });
-    }
+  if (!semantics.hasExplicitQuantities) {
+    warnings.push(REVIT_NO_QUANTITIES_WARNING);
   }
 
-  // Extract storey names if declared
-  const storeyNames: string[] = [];
-  const storeyRegex = /#\d+\s*=\s*IFCBUILDINGSTOREY\s*\(\s*'[^']*'\s*,[^,]*,\s*'([^']+)'/gi;
-  let sMatch: RegExpExecArray | null;
-  while ((sMatch = storeyRegex.exec(ifcContent)) !== null && storeyNames.length < 12) {
-    storeyNames.push(sMatch[1]);
-  }
-  const defaultStorey = storeyNames[0] || 'طبقه همکف';
+  const stories: BimStoryLevel[] = semantics.storeys.map((st, idx) => {
+    const nextElev = semantics.storeys[idx + 1]?.elevationM;
+    const heightToNext =
+      nextElev !== undefined && nextElev - st.elevationM >= 1.5
+        ? Math.round((nextElev - st.elevationM) * 100) / 100
+        : 3.2;
+    return {
+      id: `st_ifc_${idx}`,
+      index: idx,
+      name: st.name,
+      elevation: st.elevationM,
+      heightToNext,
+      visible: true,
+    };
+  });
+  const defaultStorey = stories[0]?.name || 'طبقه همکف';
 
   const elements: BimElementQuantity[] = [];
   const seenGuids = new Set<string>();
   const duplicateGuids: string[] = [];
-  const entityRegex =
-    /#(\d+)\s*=\s*(IFCWALLSTANDARDCASE|IFCWALL|IFCSLAB|IFCCOLUMN|IFCBEAM|IFCDOOR|IFCWINDOW|IFCOPENINGELEMENT|IFCROOF|IFCSTAIR|IFCBUILDINGELEMENTPROXY)\s*\(\s*'([^']*)'\s*,[^,]*,\s*'([^']*)'/gi;
-  let match: RegExpExecArray | null;
   let wallIdx = 0;
   let colIdx = 0;
   let openIdx = 0;
   let slabIdx = 0;
-  let qtoCursor = 0;
 
-  while ((match = entityRegex.exec(ifcContent)) !== null && elements.length < 120) {
-    const expressId = Number(match[1]);
-    const rawType = match[2].toUpperCase();
-    const rawGlobalId = match[3] || `GID_${expressId}`;
-    const name = match[4] || `${rawType} #${expressId}`;
-
+  for (const sem of semantics.semanticsByExpressId.values()) {
+    if (elements.length >= 2000) break;
+    const rawGlobalId = sem.globalId;
     let globalId = rawGlobalId;
     if (seenGuids.has(rawGlobalId)) {
       if (!duplicateGuids.includes(rawGlobalId)) duplicateGuids.push(rawGlobalId);
       warnings.push(`شناسه تکراری GlobalId (${rawGlobalId}) در فایل IFC تشخیص داده شد و بدون ادغام خاموش علامت‌گذاری شد.`);
-      globalId = `${rawGlobalId}__DUP_${expressId}`;
+      globalId = `${rawGlobalId}__DUP_${sem.expressId}`;
     } else {
       seenGuids.add(rawGlobalId);
     }
 
-    const normalizedType =
-      rawType === 'IFCBUILDINGELEMENTPROXY'
-        ? 'IfcBuildingElementProxy'
-        : rawType
-            .replace('IFCWALLSTANDARDCASE', 'IfcWall')
-            .replace(/^IFC/, 'Ifc')
-            .replace(/WALL/i, 'Wall')
-            .replace(/SLAB/i, 'Slab')
-            .replace(/COLUMN/i, 'Column')
-            .replace(/BEAM/i, 'Beam')
-            .replace(/DOOR/i, 'Door')
-            .replace(/WINDOW/i, 'Window')
-            .replace(/OPENINGELEMENT/i, 'OpeningElement')
-            .replace(/ROOF/i, 'Roof')
-            .replace(/STAIR/i, 'Stair');
+    const normalizedType = normalizeIfcClassName(sem.ifcType);
+    const upperType = normalizedType.toUpperCase();
 
     let position: [number, number, number] = [0, 1.5, 0];
     let dimensions: [number, number, number] = [4.5, 3, 0.25];
 
-    if (rawType.includes('SLAB') || rawType.includes('ROOF')) {
-      const yLevel = rawType.includes('ROOF') ? 3.2 : slabIdx * 3.2;
+    if (upperType.includes('SLAB') || upperType.includes('ROOF')) {
+      const yLevel = sem.storeyElevationM ?? (upperType.includes('ROOF') ? 3.2 : slabIdx * 3.2);
       position = [0, yLevel, 0];
       dimensions = [10, 0.28, 8];
       slabIdx += 1;
-    } else if (rawType.includes('COLUMN')) {
+    } else if (upperType.includes('COLUMN')) {
       const cx = (colIdx % 3) * 4 - 4;
       const cz = Math.floor(colIdx / 3) * 6 - 3;
-      position = [cx, 1.5, cz];
+      const baseElev = sem.storeyElevationM ?? 0;
+      position = [cx, baseElev + 1.5, cz];
       dimensions = [0.4, 3, 0.4];
       colIdx += 1;
-    } else if (rawType.includes('BEAM')) {
-      position = [0, 2.9, colIdx % 2 === 0 ? -3 : 3];
+    } else if (upperType.includes('BEAM')) {
+      const baseElev = sem.storeyElevationM ?? 0;
+      position = [0, baseElev + 2.9, colIdx % 2 === 0 ? -3 : 3];
       dimensions = [9.2, 0.35, 0.3];
-    } else if (rawType.includes('DOOR') || rawType.includes('WINDOW') || rawType.includes('OPENING')) {
-      const isWin = rawType.includes('WINDOW');
-      position = [-3 + openIdx * 2.4, isWin ? 1.6 : 1.05, 3.85];
+    } else if (upperType.includes('DOOR') || upperType.includes('WINDOW') || upperType.includes('OPENING')) {
+      const isWin = upperType.includes('WINDOW');
+      const baseElev = sem.storeyElevationM ?? 0;
+      position = [-3 + openIdx * 2.4, baseElev + (isWin ? 1.6 : 1.05), 3.85];
       dimensions = isWin ? [1.6, 1.3, 0.18] : [1.05, 2.1, 0.16];
       openIdx += 1;
-    } else if (rawType === 'IFCBUILDINGELEMENTPROXY') {
-      position = [0, 1.0, 0];
+    } else if (upperType.includes('PROXY')) {
+      position = [0, (sem.storeyElevationM ?? 0) + 1.0, 0];
       dimensions = [1.5, 2.0, 1.5];
     } else {
       const layout: Array<{ pos: [number, number, number]; dim: [number, number, number] }> = [
@@ -836,43 +825,51 @@ export function parseIfcTextSummary(ifcContent: string): {
         { pos: [1.8, 1.5, 1.2], dim: [0.2, 3, 4.8] },
       ];
       const slot = layout[wallIdx % layout.length];
-      const floorOffset = Math.floor(wallIdx / layout.length) * 3.2;
+      const floorOffset = sem.storeyElevationM ?? Math.floor(wallIdx / layout.length) * 3.2;
       position = [slot.pos[0], slot.pos[1] + floorOffset, slot.pos[2]];
       dimensions = slot.dim;
       wallIdx += 1;
     }
 
-    const isUnknownProxy = rawType === 'IFCBUILDINGELEMENTPROXY';
     const calc = computeElementTakeoffValue(normalizedType, dimensions);
-    const matchingQto = qtoValues[qtoCursor];
-    const useQto = Boolean(matchingQto && matchingQto.kind === calc.quantityType);
-    if (useQto) qtoCursor += 1;
+    const primaryQto = pickPrimaryIfcQuantity(normalizedType, sem.quantities);
+    const isUnknownProxy = upperType.includes('PROXY') && !primaryQto;
 
-    const ifcExportedValue = useQto ? matchingQto.value : undefined;
+    const ifcExportedValue = primaryQto?.value;
     const geometryDerivedValue = isUnknownProxy ? undefined : calc.value;
     const discrepancy =
-      ifcExportedValue !== undefined && geometryDerivedValue !== undefined
+      ifcExportedValue !== undefined &&
+      geometryDerivedValue !== undefined &&
+      primaryQto?.quantityType === calc.quantityType
         ? Math.round(Math.abs(ifcExportedValue - geometryDerivedValue) * 1000) / 1000
         : undefined;
 
     elements.push({
       globalId,
-      expressId,
-      name,
+      expressId: sem.expressId,
+      name: sem.name,
       ifcType: normalizedType,
-      storey: position[1] > 3.1 ? storeyNames[1] || 'طبقه اول' : defaultStorey,
-      quantityType: calc.quantityType,
-      originalUnit: calc.originalUnit,
-      normalizedUnit: calc.normalizedUnit,
+      ifcTypeName: sem.ifcTypeName,
+      storey: sem.storey || (position[1] > 3.1 ? stories[1]?.name || 'طبقه اول' : defaultStorey),
+      quantityType: primaryQto?.quantityType || calc.quantityType,
+      originalUnit: primaryQto?.originalUnit || calc.originalUnit,
+      normalizedUnit: primaryQto?.normalizedUnit || calc.normalizedUnit,
       value: isUnknownProxy ? 0 : ifcExportedValue ?? calc.value,
-      source: isUnknownProxy ? 'missing_or_invalid' : ifcExportedValue !== undefined ? 'ifc_model' : 'geometry_derived',
-      missingQuantity: isUnknownProxy || unitDetected === 'unknown',
+      source: isUnknownProxy
+        ? 'missing_or_invalid'
+        : ifcExportedValue !== undefined
+          ? 'ifc_model'
+          : 'geometry_derived',
+      missingQuantity: isUnknownProxy || (unitDetected === 'unknown' && ifcExportedValue === undefined),
       originKind: 'ifc_reference',
       layerId: 'lyr_ifc_ref',
       layerName: 'مرجع IFC (فقط‌خواندنی)',
       ifcExportedValue,
-      ifcQuantitySet: useQto ? `Qto_${normalizedType.replace('Ifc', '')}BaseQuantities` : undefined,
-      ifcQuantityName: useQto ? matchingQto.name : undefined,
+      ifcQuantitySet: ifcExportedValue !== undefined ? sem.quantitySetName : undefined,
+      ifcQuantityName: primaryQto?.quantityName,
+      ifcQuantities: Object.keys(sem.quantities).length > 0 ? sem.quantities : undefined,
+      ifcPropertySets: Object.keys(sem.propertySets).length > 0 ? sem.propertySets : undefined,
+      psets: Object.keys(sem.psets).length > 0 ? sem.psets : undefined,
       geometryDerivedValue,
       geometryMethod: isUnknownProxy ? 'unresolved_proxy' : 'step_bbox_fallback',
       quantityDiscrepancy: discrepancy,
@@ -889,10 +886,13 @@ export function parseIfcTextSummary(ifcContent: string): {
     schemaVersion,
     unitDetected,
     elements,
+    stories,
+    schedules: semantics.schedules,
     duplicateGuids,
     georeference,
     warnings,
-    hasExplicitQuantities: qtoValues.length > 0,
+    hasExplicitQuantities: semantics.hasExplicitQuantities,
+    hasPropertySets: semantics.hasPropertySets,
   };
 }
 
@@ -905,14 +905,23 @@ export function parseIfcTextSummary(ifcContent: string): {
 export function parseBimSourceFile(
   fileName: string,
   buffer: Buffer,
-  clientElements?: BimElementQuantity[]
+  clientElements?: BimElementQuantity[],
+  clientMeta?: {
+    schedules?: BimExtractedSchedule[];
+    stories?: BimStoryLevel[];
+    hasExplicitQuantities?: boolean;
+    hasPropertySets?: boolean;
+    unitDetected?: 'm' | 'mm' | 'ft' | 'unknown';
+  }
 ): {
   sourceFormat: BimSourceFormat;
   sourceSoftware: string;
   schemaVersion: string;
   processingEngine: BimModelVersion['processingEngine'];
   elements: BimElementQuantity[];
+  stories: BimStoryLevel[];
   sheets: BimDrawingSheet[];
+  schedules: BimExtractedSchedule[];
   validationReport: BimImportValidationReport;
   importNotice?: string;
   error?: string;
@@ -933,18 +942,20 @@ export function parseBimSourceFile(
   ) {
     const isRevit = lower.endsWith('.rvt') || lower.endsWith('.rfa');
     const errMsg =
-      'از نرم‌افزار مبدا خروجی IFC بگیرید. پردازش مستقیم فایل‌های باینری بومی Revit/Archicad در این سامانه بدون تولید داده نمایشی جعلی پشتیبانی نمی‌شود.';
+      'از نرم‌افزار مبدا خروجی IFC بگیرید. پردازش مستقیم فایل‌های باینری بومی Revit/Archicad در این سامانه بدون تولید داده نمایشی جعلی پشتیبانی نمی‌شود (تنظیم پیشنهادی Revit: IFC4 + Export common property sets + Export quantities + Export schedules as property sets، به‌همراه PDF/DWG شیت‌ها).';
     return {
       sourceFormat: isRevit ? 'rvt' : 'archicad',
       sourceSoftware: isRevit ? 'Autodesk Revit (Native Binary — Unsupported)' : 'Graphisoft Archicad (Native Binary — Unsupported)',
       schemaVersion: 'UNSUPPORTED_NATIVE_BINARY',
       processingEngine: isRevit ? 'revit_package' : 'archicad_package',
       elements: [],
+      stories: [],
       sheets: [],
+      schedules: [],
       validationReport: {
         status: 'invalid_or_unsupported',
         parserName: 'jointwork-ifc-validator',
-        parserVersion: '2.0.0',
+        parserVersion: '2.1.0',
         schemaVersion: 'UNSUPPORTED',
         unitDetected: 'unknown',
         checksumSha256,
@@ -984,25 +995,59 @@ export function parseBimSourceFile(
           layerName: 'مرجع IFC (فقط‌خواندنی)',
         };
       });
-      const warnings = [...textSummary.warnings];
+      const hasExplicitQuantities = Boolean(
+        clientMeta?.hasExplicitQuantities ||
+          textSummary.hasExplicitQuantities ||
+          markedElements.some(
+            (el) => el.ifcExportedValue !== undefined || (el.ifcQuantities && Object.keys(el.ifcQuantities).length > 0)
+          )
+      );
+      const hasPropertySets = Boolean(
+        clientMeta?.hasPropertySets ||
+          textSummary.hasPropertySets ||
+          markedElements.some((el) => el.ifcPropertySets && Object.keys(el.ifcPropertySets).length > 0)
+      );
+      const unitDetected =
+        clientMeta?.unitDetected && clientMeta.unitDetected !== 'unknown'
+          ? clientMeta.unitDetected
+          : textSummary.unitDetected;
+
+      const resolvedSchedules =
+        clientMeta?.schedules && clientMeta.schedules.length > 0
+          ? clientMeta.schedules
+          : textSummary.schedules.length > 0
+            ? textSummary.schedules
+            : buildSchedulesFromElementPropertySets(markedElements);
+
+      const warnings = [...textSummary.warnings.filter((w) => w !== REVIT_NO_QUANTITIES_WARNING)];
+      if (!hasExplicitQuantities) {
+        warnings.push(REVIT_NO_QUANTITIES_WARNING);
+      }
       if (dups.length > 0) {
         warnings.push(`${dups.length} شناسه GlobalId تکراری در فایل IFC یافت شد.`);
       }
       const status =
-        dups.length > 0 || textSummary.unitDetected === 'unknown' ? 'partially_readable' : 'ready';
+        dups.length > 0 || unitDetected === 'unknown' || !hasExplicitQuantities
+          ? 'partially_readable'
+          : 'ready';
       return {
         sourceFormat: 'ifc',
         sourceSoftware: 'IFC Standard (web-ifc WASM)',
         schemaVersion: textSummary.schemaVersion !== 'UNKNOWN' ? textSummary.schemaVersion : 'IFC4',
         processingEngine: 'web_ifc',
         elements: markedElements,
+        stories:
+          clientMeta?.stories && clientMeta.stories.length > 0
+            ? clientMeta.stories
+            : textSummary.stories,
         sheets: getDefaultBimSheets(baseName),
+        schedules: resolvedSchedules,
         validationReport: {
           status,
           parserName: 'web-ifc',
-          parserVersion: '0.0.57',
+          parserVersion: '0.0.81',
           schemaVersion: textSummary.schemaVersion !== 'UNKNOWN' ? textSummary.schemaVersion : 'IFC4',
-          unitDetected: textSummary.unitDetected,
+          unitDetected,
           checksumSha256,
           byteLength,
           georeferenceStatus: textSummary.georeference.status,
@@ -1011,14 +1056,15 @@ export function parseBimSourceFile(
           parsedFlags: {
             shape: true,
             placements: true,
-            units: textSummary.unitDetected !== 'unknown',
-            properties: true,
-            quantities: textSummary.hasExplicitQuantities,
+            units: unitDetected !== 'unknown',
+            properties: hasPropertySets,
+            quantities: hasExplicitQuantities,
             georeference: textSummary.georeference.status === 'georeferenced',
           },
           warnings,
         },
-        importNotice: 'المان‌های واردشده با برچسب «مرجع IFC / فقط‌خواندنی» ثبت شدند و فایل اصلی بدون تغییر بایگانی شد.',
+        importNotice:
+          'المان‌های واردشده با برچسب «مرجع IFC / فقط‌خواندنی» ثبت شدند. شیت‌های رویت ذاتاً در IFC وجود ندارند و باید به‌صورت PDF/DWG جداگانه پیوست شوند.',
       };
     }
 
@@ -1029,11 +1075,13 @@ export function parseBimSourceFile(
         schemaVersion: 'UNKNOWN',
         processingEngine: 'web_ifc',
         elements: [],
+        stories: [],
         sheets: [],
+        schedules: [],
         validationReport: {
           status: 'invalid_or_unsupported',
           parserName: 'jointwork-step-parser',
-          parserVersion: '2.0.0',
+          parserVersion: '2.1.0',
           schemaVersion: 'UNKNOWN',
           unitDetected: 'unknown',
           checksumSha256,
@@ -1058,7 +1106,9 @@ export function parseBimSourceFile(
     const status =
       textSummary.elements.length === 0
         ? 'invalid_or_unsupported'
-        : textSummary.duplicateGuids.length > 0 || textSummary.unitDetected === 'unknown'
+        : textSummary.duplicateGuids.length > 0 ||
+            textSummary.unitDetected === 'unknown' ||
+            !textSummary.hasExplicitQuantities
           ? 'partially_readable'
           : 'ready';
 
@@ -1068,11 +1118,13 @@ export function parseBimSourceFile(
       schemaVersion: textSummary.schemaVersion,
       processingEngine: 'web_ifc',
       elements: textSummary.elements,
+      stories: textSummary.stories,
       sheets: getDefaultBimSheets(baseName),
+      schedules: textSummary.schedules,
       validationReport: {
         status,
         parserName: 'jointwork-step-parser',
-        parserVersion: '2.0.0',
+        parserVersion: '2.1.0',
         schemaVersion: textSummary.schemaVersion,
         unitDetected: textSummary.unitDetected,
         checksumSha256,
@@ -1084,14 +1136,14 @@ export function parseBimSourceFile(
           shape: false,
           placements: false,
           units: textSummary.unitDetected !== 'unknown',
-          properties: true,
+          properties: textSummary.hasPropertySets,
           quantities: textSummary.hasExplicitQuantities,
           georeference: textSummary.georeference.status === 'georeferenced',
         },
         warnings: textSummary.warnings,
       },
       importNotice:
-        'فایل IFC با موفقیت اعتبارسنجی و به عنوان «مرجع IFC / فقط‌خواندنی» ذخیره شد.',
+        'فایل IFC با موفقیت اعتبارسنجی و به عنوان «مرجع IFC / فقط‌خواندنی» ذخیره شد. برای مشاهده شیت‌های رویت، فایل‌های PDF/DWG را پیوست کنید.',
     };
   }
 
@@ -1103,11 +1155,13 @@ export function parseBimSourceFile(
     schemaVersion: 'UNKNOWN',
     processingEngine: 'web_ifc',
     elements: [],
+    stories: [],
     sheets: [],
+    schedules: [],
     validationReport: {
       status: 'invalid_or_unsupported',
       parserName: 'jointwork-ifc-validator',
-      parserVersion: '2.0.0',
+      parserVersion: '2.1.0',
       schemaVersion: 'UNKNOWN',
       unitDetected: 'unknown',
       checksumSha256,

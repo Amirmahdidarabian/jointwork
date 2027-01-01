@@ -726,6 +726,24 @@ export interface BimStoryLevel {
   visible: boolean;
 }
 
+export interface BimExtractedScheduleRow {
+  globalId?: string;
+  elementName?: string;
+  values: Record<string, string | number | boolean>;
+}
+
+export interface BimExtractedSchedule {
+  id: string;
+  name: string;
+  source: 'ifc_pset' | 'csv_xlsx';
+  sourceFileName?: string;
+  sourceFileId?: string;
+  sourceFileVersion?: number;
+  columns: string[];
+  rows: BimExtractedScheduleRow[];
+  importedAt?: string;
+}
+
 export interface BimElementQuantity {
   globalId: string;
   expressId: number;
@@ -758,6 +776,9 @@ export interface BimElementQuantity {
   ifcExportedValue?: number;
   ifcQuantitySet?: string;
   ifcQuantityName?: string;
+  ifcQuantities?: Record<string, number>;
+  ifcPropertySets?: Record<string, Record<string, string | number | boolean>>;
+  ifcTypeName?: string;
   geometryDerivedValue?: number;
   geometryMethod?: string;
   quantityDiscrepancy?: number;
@@ -791,7 +812,15 @@ export interface BimDrawingSheet {
   title: string;
   scale: string;
   discipline: string;
-  kind: 'plan' | 'section' | 'elevation' | 'combined';
+  kind: 'plan' | 'section' | 'elevation' | 'combined' | 'attached';
+  source?: 'generated' | 'attached_pdf' | 'attached_dwg' | 'attached_dxf' | 'attached_image';
+  fileId?: string;
+  fileVersion?: number;
+  fileName?: string;
+  mimeType?: string;
+  linkedView?: string;
+  notes?: string;
+  uploadedAt?: string;
 }
 
 export interface BimModelVersion {
@@ -810,6 +839,7 @@ export interface BimModelVersion {
   byteLength?: number;
   validationReport?: BimImportValidationReport;
   sheets?: BimDrawingSheet[];
+  schedules?: BimExtractedSchedule[];
   stories?: BimStoryLevel[];
   customComposites?: ConstructionComposite[];
   fileId?: string;

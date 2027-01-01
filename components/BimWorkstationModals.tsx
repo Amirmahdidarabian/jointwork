@@ -15,9 +15,14 @@ import {
   Trash2,
   FolderOpen,
   Sparkles,
+  Download,
+  Search,
+  FileText,
+  FileSpreadsheet,
 } from 'lucide-react';
 import type {
   BimElementQuantity,
+  BimExtractedSchedule,
   BimImportValidationReport,
   BimModelVersion,
   BimQuantityMapping,
@@ -33,6 +38,12 @@ import {
   getCompositeTotalThicknessM,
 } from '@/lib/bimCad';
 import { calculateFullModelBoq } from '@/lib/bim';
+import {
+  buildCategoryTakeoffSummary,
+  formatScheduleHeaderWithUnit,
+  REVIT_NO_QUANTITIES_WARNING,
+  REVIT_NO_SHEETS_INFO,
+} from '@/lib/ifcSemantics';
 import { formatMoney } from '@/lib/procurement';
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
 
@@ -181,7 +192,7 @@ export function NewBimProjectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[100000] bg-slate-900/50 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
@@ -365,6 +376,7 @@ export function NewBimProjectModal({
 
 interface ImportBimModalProps {
   open: boolean;
+  initialTab?: 'versions' | 'upload';
   versions: BimModelVersion[];
   activeVersionId: string;
   nextVersionNumber: number;
@@ -379,6 +391,9 @@ interface ImportBimModalProps {
     modelName: string;
     discipline: DisciplineKey;
     versionNote: string;
+    sheetFiles?: File[];
+    scheduleFiles?: File[];
+    sheetsManifestFile?: File | null;
   }) => Promise<boolean>;
 }
 
@@ -391,6 +406,7 @@ const VALIDATION_STATUS_LABELS: Record<string, { label: string; cls: string }> =
 
 export function ImportBimModal({
   open,
+  initialTab,
   versions,
   activeVersionId,
   nextVersionNumber,
@@ -403,8 +419,16 @@ export function ImportBimModal({
   onUploadFile,
 }: ImportBimModalProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [tab, setTab] = useState<'versions' | 'upload'>('versions');
+  const sheetsRef = useRef<HTMLInputElement | null>(null);
+  const manifestRef = useRef<HTMLInputElement | null>(null);
+  const schedulesRef = useRef<HTMLInputElement | null>(null);
+  const [tab, setTab] = useState<'versions' | 'upload'>(
+    initialTab ?? (versions.length === 0 ? 'upload' : 'versions')
+  );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [sheetFiles, setSheetFiles] = useState<File[]>([]);
+  const [manifestFile, setManifestFile] = useState<File | null>(null);
+  const [scheduleFiles, setScheduleFiles] = useState<File[]>([]);
   const [modelName, setModelName] = useState('مدل معماری');
   const [discipline, setDiscipline] = useState<DisciplineKey>('architecture');
   const [versionNote, setVersionNote] = useState('بارگذاری نسخه IFC');
@@ -466,16 +490,27 @@ export function ImportBimModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile) return;
-    const ok = await onUploadFile({ file: selectedFile, modelName, discipline, versionNote });
+    const ok = await onUploadFile({
+      file: selectedFile,
+      modelName,
+      discipline,
+      versionNote,
+      sheetFiles,
+      scheduleFiles,
+      sheetsManifestFile: manifestFile,
+    });
     if (ok) {
       setSelectedFile(null);
+      setSheetFiles([]);
+      setScheduleFiles([]);
+      setManifestFile(null);
       onClose();
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[100000] bg-slate-900/55 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
@@ -565,6 +600,30 @@ export function ImportBimModal({
                     <div className="text-[11px] text-slate-500 mt-1">
                       {v.versionNote} · {toPersianDigits(v.elements.length)} عنصر · {formatJalaliShort(v.uploadedAt)}
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px]">
+                      {v.validationReport?.parsedFlags.quantities ? (
+                        <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-semibold text-emerald-800">
+                          BaseQuantities استخراج‌شده
+                        </span>
+                      ) : (
+                        <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 font-semibold text-amber-800">
+                          بدون IfcElementQuantity (تخمینی/هندسی)
+                        </span>
+                      )}
+                      {(v.schedules?.length ?? 0) > 0 && (
+                        <span className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 font-semibold text-sky-800">
+                          {toPersianDigits(v.schedules!.length)} جدول (Schedule)
+                        </span>
+                      )}
+                      {(() => {
+                        const attCount = (v.sheets ?? []).filter((s) => s.kind === 'attached').length;
+                        return attCount > 0 ? (
+                          <span className="rounded bg-[#E6F6F3] border border-[#0E7C7B]/30 px-1.5 py-0.5 font-semibold text-[#0B5D56]">
+                            {toPersianDigits(attCount)} شیت پیوست PDF/DWG
+                          </span>
+                        ) : null;
+                      })()}
+                    </div>
                     {v.checksumSha256 && (
                       <div dir="ltr" className="mt-1 font-mono text-[10px] text-slate-400">
                         SHA-256: {v.checksumSha256.slice(0, 16)}… · Unit: {v.validationReport?.unitDetected || 'm'} · Geo:{' '}
@@ -579,14 +638,18 @@ export function ImportBimModal({
             </div>
           ) : (
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-              <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-[11px] text-sky-950 leading-5">
+              <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-[11px] text-sky-950 leading-5 space-y-1.5">
                 <div className="flex items-center gap-1.5 font-bold">
                   <ShieldCheck className="w-4 h-4 text-sky-700" />
-                  اعتبارسنجی واقعی و صادقانه فایل‌های BIM
+                  راهنمای خروجی کامل از Autodesk Revit (IFC4 + متره + جداول + شیت‌ها)
                 </div>
-                <p className="mt-1">
-                  فقط فایل‌های استاندارد <strong>IFC (.ifc)</strong> پس از محاسبه SHA-256، بررسی اسکیما، واحدها، شناسه تکراری GUID و زمین‌مرجع (IfcMapConversion) وارد می‌شوند.
-                  المان‌های ورودی IFC با برچسب <strong>«مرجع IFC / فقط‌خواندنی»</strong> محافظت می‌شوند. برای فایل‌های بومی Revit (.rvt) یا Archicad (.pln)، از نرم‌افزار مبدا خروجی IFC بگیرید.
+                <p>
+                  در Revit مسیر <strong dir="ltr" className="font-mono">File → Export → IFC → Modify Export Setup → Property Sets</strong> را باز کرده و این گزینه‌ها را فعال کنید:
+                  <br />
+                  ✅ <strong dir="ltr" className="font-mono">Schema: IFC4</strong> · ✅ <strong dir="ltr" className="font-mono">Export IFC common property sets</strong> · ✅ <strong dir="ltr" className="font-mono">Export quantities</strong> · ✅ <strong dir="ltr" className="font-mono">Export schedules as property sets</strong>
+                </p>
+                <p className="text-[10px] text-sky-900">
+                  {REVIT_NO_SHEETS_INFO}
                 </p>
               </div>
 
@@ -684,6 +747,90 @@ export function ImportBimModal({
                 </div>
               )}
 
+              {/* Optional Revit companion files: Sheets (PDF/DWG/DXF/Image), sheets.json manifest, Schedules (CSV/XLSX) */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                <div className="font-bold text-[#0F2537] text-[11px]">
+                  فایل‌های همراه رویت (اختیاری — پیوست خودکار به همین نسخه مدل)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <input
+                      ref={sheetsRef}
+                      data-testid="import-companion-sheets-input"
+                      type="file"
+                      multiple
+                      accept=".pdf,.dwg,.dxf,.png,.jpg,.jpeg,.webp,.svg"
+                      className="hidden"
+                      onChange={(e) => setSheetFiles(Array.from(e.target.files || []))}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => sheetsRef.current?.click()}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-[#0E7C7B]" />
+                      <span>شیت‌ها (PDF/DWG){sheetFiles.length ? ` (${toPersianDigits(sheetFiles.length)})` : ''}</span>
+                    </button>
+                  </div>
+                  <div>
+                    <input
+                      ref={manifestRef}
+                      data-testid="import-companion-manifest-input"
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => setManifestFile(e.target.files?.[0] || null)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => manifestRef.current?.click()}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
+                      <span>{manifestFile ? 'sheets.json ✓' : 'فایل sheets.json'}</span>
+                    </button>
+                  </div>
+                  <div>
+                    <input
+                      ref={schedulesRef}
+                      data-testid="import-companion-schedules-input"
+                      type="file"
+                      multiple
+                      accept=".csv,.xlsx"
+                      className="hidden"
+                      onChange={(e) => setScheduleFiles(Array.from(e.target.files || []))}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => schedulesRef.current?.click()}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-sky-700" />
+                      <span>جداول (CSV/XLSX){scheduleFiles.length ? ` (${toPersianDigits(scheduleFiles.length)})` : ''}</span>
+                    </button>
+                  </div>
+                </div>
+                {(sheetFiles.length > 0 || manifestFile || scheduleFiles.length > 0) && (
+                  <div className="text-[10px] text-slate-600 flex flex-wrap gap-2">
+                    {sheetFiles.map((f) => (
+                      <span key={f.name} dir="ltr" className="rounded bg-white border border-slate-200 px-1.5 py-0.5 font-mono">
+                        📄 {f.name}
+                      </span>
+                    ))}
+                    {manifestFile && (
+                      <span dir="ltr" className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 font-mono text-amber-900">
+                        🗂 {manifestFile.name}
+                      </span>
+                    )}
+                    {scheduleFiles.map((f) => (
+                      <span key={f.name} dir="ltr" className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 font-mono text-sky-900">
+                        📊 {f.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {lastValidationError && (
                 <div
                   data-testid="ifc-validation-error-box"
@@ -701,6 +848,12 @@ export function ImportBimModal({
                     )}
                   </div>
                   <p className="text-xs">{lastValidationError.error}</p>
+                </div>
+              )}
+
+              {!canManageBim && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950 text-[11px] font-semibold">
+                  نقش کاربری شما در این پروژه اجازه بارگذاری مدل BIM ندارد (فقط‌خواندنی).
                 </div>
               )}
 
@@ -738,9 +891,17 @@ interface InteractiveScheduleViewProps {
   catalog: ScheduleOfRatesCatalog | null;
   currency: 'IRT' | 'IRR';
   selectedGlobalId: string | null;
+  schedules?: BimExtractedSchedule[];
+  hasExplicitQuantities?: boolean;
+  isIfcSource?: boolean;
+  canManage?: boolean;
+  busy?: boolean;
   onSelectElement: (el: BimElementQuantity) => void;
+  onSelectGlobalId?: (globalId: string) => void;
   onUpdateElement: (globalId: string, updater: (el: BimElementQuantity) => BimElementQuantity) => void;
   onDeleteElement: (globalId: string) => void;
+  onImportScheduleFile?: (file: File) => void;
+  onDeleteSchedule?: (scheduleId: string) => void;
   onJumpToEstimate: () => void;
 }
 
@@ -751,17 +912,115 @@ export function InteractiveScheduleView({
   catalog,
   currency,
   selectedGlobalId,
+  schedules = [],
+  hasExplicitQuantities,
+  isIfcSource = false,
+  canManage = false,
+  busy = false,
   onSelectElement,
+  onSelectGlobalId,
   onUpdateElement,
   onDeleteElement,
+  onImportScheduleFile,
+  onDeleteSchedule,
   onJumpToEstimate,
 }: InteractiveScheduleViewProps) {
+  const [subTab, setSubTab] = useState<'boq' | 'categories' | 'revit_schedules'>('boq');
   const [classFilter, setClassFilter] = useState<'all' | 'wall' | 'structure' | 'slab' | 'opening'>('all');
+  const [activeScheduleId, setActiveScheduleId] = useState<string>('');
+  const [scheduleSearch, setScheduleSearch] = useState<string>('');
+  const schedInputRef = useRef<HTMLInputElement | null>(null);
 
   const boq = useMemo(
     () => calculateFullModelBoq(elements, mappings, catalog),
     [elements, mappings, catalog]
   );
+
+  const categorySummary = useMemo(
+    () => buildCategoryTakeoffSummary(elements),
+    [elements]
+  );
+
+  const anyQtoPresent = useMemo(() => {
+    if (hasExplicitQuantities) return true;
+    return elements.some(
+      (el) =>
+        el.ifcExportedValue !== undefined ||
+        (el.ifcQuantities && Object.keys(el.ifcQuantities).length > 0) ||
+        el.source === 'ifc_model'
+    );
+  }, [hasExplicitQuantities, elements]);
+
+  const activeSchedule =
+    schedules.find((s) => s.id === activeScheduleId) || schedules[0] || null;
+
+  const filteredScheduleRows = useMemo(() => {
+    if (!activeSchedule) return [];
+    const q = scheduleSearch.trim().toLowerCase();
+    if (!q) return activeSchedule.rows;
+    return activeSchedule.rows.filter(
+      (r) =>
+        (r.elementName || '').toLowerCase().includes(q) ||
+        (r.globalId || '').toLowerCase().includes(q) ||
+        Object.values(r.values).some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [activeSchedule, scheduleSearch]);
+
+  const downloadCsvRows = (fileBaseName: string, headers: string[], dataRows: Array<Array<unknown>>) => {
+    const esc = (v: unknown) => {
+      const s = String(v ?? '');
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [
+      headers.map(esc).join(','),
+      ...dataRows.map((row) => row.map(esc).join(',')),
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${fileBaseName.replace(/[^a-zA-Z0-9_\u0600-\u06FF-]+/g, '_')}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const downloadScheduleCsv = (sched: BimExtractedSchedule) => {
+    downloadCsvRows(
+      sched.name,
+      sched.columns.map(formatScheduleHeaderWithUnit),
+      sched.rows.map((r) => sched.columns.map((c) => r.values[c]))
+    );
+  };
+
+  const downloadCategorySummaryCsv = () => {
+    downloadCsvRows(
+      'takeoff_summary_by_category',
+      [
+        'دسته (فارسی)',
+        'کلاس IFC',
+        'تعداد المان (EA)',
+        'پوشش Qto (EA)',
+        'مساحت کل (m²)',
+        'حجم کل (m³)',
+        'طول کل (m)',
+        'وزن کل (kg)',
+        'تعداد شمارشی (EA)',
+        'تفکیک نوع',
+      ],
+      categorySummary.map((cat) => [
+        cat.labelFa,
+        cat.category,
+        cat.elementCount,
+        cat.qtoElementCount,
+        cat.totalAreaM2,
+        cat.totalVolumeM3,
+        cat.totalLengthM,
+        cat.totalWeightKg,
+        cat.totalCount,
+        cat.types.map((t) => `${t.name} (${t.count})`).join(' | '),
+      ])
+    );
+  };
 
   const filtered = useMemo(() => {
     return boq.rows.filter((r) => {
@@ -779,51 +1038,178 @@ export function InteractiveScheduleView({
     [filtered]
   );
 
+  const downloadBoqCsv = () => {
+    const currencyLabel = currency === 'IRT' ? 'تومان' : 'ریال';
+    const scaleMoney = (rial: number) => (currency === 'IRT' ? Math.round(rial / 10) : Math.round(rial));
+    downloadCsvRows(
+      'live_boq_takeoff',
+      [
+        'GlobalId',
+        'نام عنصر',
+        'کلاس IFC',
+        'طبقه',
+        'منبع مقدار',
+        'مقدار متره',
+        'واحد متره',
+        'کد ردیف فهرست‌بها',
+        'شرح ردیف',
+        `نرخ واحد (${currencyLabel})`,
+        `مبلغ کل (${currencyLabel})`,
+      ],
+      filtered.map((row) => {
+        const el = elements.find((e) => e.globalId === row.globalId);
+        const src =
+          el?.source === 'ifc_model'
+            ? `IFC Qto (${el.ifcQuantityName || 'BaseQuantities'})`
+            : el?.source === 'manual_correction'
+              ? 'اصلاح دستی'
+              : 'محاسبه‌شده از هندسه';
+        return [
+          row.globalId,
+          row.name,
+          row.ifcType,
+          row.storey,
+          src,
+          row.quantity,
+          row.unit,
+          row.rateCode,
+          row.rateDescription,
+          scaleMoney(row.unitRateRial),
+          scaleMoney(row.amountRial),
+        ];
+      })
+    );
+  };
+
   return (
     <div
       data-testid="archicad-interactive-schedule"
       className="h-full flex flex-col bg-white overflow-hidden"
     >
-      {/* Schedule Filter & Live Summary Header */}
+      {/* Revit No-Quantities Warning Banner */}
+      {isIfcSource && !anyQtoPresent && elements.length > 0 && (
+        <div
+          data-testid="missing-ifc-quantities-warning"
+          className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-950 flex items-center gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span className="font-semibold">{REVIT_NO_QUANTITIES_WARNING}</span>
+        </div>
+      )}
+
+      {/* Schedule Sub-Tabs & Live Summary Header */}
       <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Table2 className="w-4 h-4 text-[#0E7C7B]" />
-          <span className="font-bold text-[#0F2537]">جدول متره و برآورد زنده (Interactive Schedule)</span>
-          <span className="text-slate-400">·</span>
-          <div className="inline-flex rounded-md bg-slate-200/70 p-0.5 text-[11px]">
-            {(
-              [
-                { id: 'all', label: `همه (${toPersianDigits(elements.length)})` },
-                { id: 'wall', label: 'دیوارها' },
-                { id: 'structure', label: 'ستون و تیر' },
-                { id: 'slab', label: 'دال و بام' },
-                { id: 'opening', label: 'در و پنجره' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setClassFilter(f.id)}
-                className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                  classFilter === f.id ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600 hover:text-[#0F2537]'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
+          <div className="inline-flex rounded-md bg-slate-200/80 p-0.5 text-[11px]">
+            <button
+              type="button"
+              data-testid="schedule-subtab-boq"
+              onClick={() => setSubTab('boq')}
+              className={`px-2.5 py-1 rounded font-bold transition-colors ${
+                subTab === 'boq' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600 hover:text-[#0F2537]'
+              }`}
+            >
+              متره و برآورد زنده ({toPersianDigits(elements.length)})
+            </button>
+            <button
+              type="button"
+              data-testid="schedule-subtab-categories"
+              onClick={() => setSubTab('categories')}
+              className={`px-2.5 py-1 rounded font-bold transition-colors ${
+                subTab === 'categories' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600 hover:text-[#0F2537]'
+              }`}
+            >
+              خلاصه دسته‌ها ({toPersianDigits(categorySummary.length)})
+            </button>
+            <button
+              type="button"
+              data-testid="schedule-subtab-revit"
+              onClick={() => setSubTab('revit_schedules')}
+              className={`px-2.5 py-1 rounded font-bold transition-colors ${
+                subTab === 'revit_schedules' ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600 hover:text-[#0F2537]'
+              }`}
+            >
+              جداول رویت / PSets ({toPersianDigits(schedules.length)})
+            </button>
           </div>
+          {subTab === 'boq' && (
+            <div className="inline-flex rounded-md bg-slate-200/70 p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: 'همه' },
+                  { id: 'wall', label: 'دیوارها' },
+                  { id: 'structure', label: 'ستون و تیر' },
+                  { id: 'slab', label: 'دال و بام' },
+                  { id: 'opening', label: 'در و پنجره' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setClassFilter(f.id)}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                    classFilter === f.id ? 'bg-white text-[#0F2537] shadow-xs' : 'text-slate-600 hover:text-[#0F2537]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-4 text-[11px]">
-          <span className="text-slate-600">
-            مجموع دیوار: <strong className="text-[#0F2537] tabular-nums">{toPersianDigits(boq.totalWallAreaM2)} مترمربع</strong>
-          </span>
+        <div className="flex flex-wrap items-center gap-3 text-[11px]">
           <span className="text-slate-600">
             برآورد کل زنده:{' '}
             <strong className="text-[#0E7C7B] tabular-nums">
               {formatMoney(filteredTotalRial, currency)}
             </strong>
           </span>
+          {subTab === 'boq' && filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={downloadBoqCsv}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV متره (با واحد)</span>
+            </button>
+          )}
+          {subTab === 'categories' && categorySummary.length > 0 && (
+            <button
+              type="button"
+              onClick={downloadCategorySummaryCsv}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV خلاصه دسته‌ها</span>
+            </button>
+          )}
+          {canManage && onImportScheduleFile && (
+            <>
+              <input
+                ref={schedInputRef}
+                type="file"
+                accept=".csv,.xlsx"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onImportScheduleFile(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => schedInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-[#0F2537] font-semibold hover:bg-slate-100 disabled:opacity-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-sky-700" />
+                <span>ورود جدول CSV/XLSX</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onJumpToEstimate}
@@ -835,97 +1221,314 @@ export function InteractiveScheduleView({
         </div>
       </div>
 
-      {/* 2-Way Editable ArchiCAD Schedule Table */}
-      <div className="flex-1 overflow-auto">
-        {filtered.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-slate-500 p-8 text-center">
-            <Building2 className="w-8 h-8 text-slate-300 mb-2" />
-            <div className="font-bold text-sm text-[#0F2537]">هنوز عنصری در این دسته ترسیم نشده است</div>
-            <p className="text-xs text-slate-500 mt-1">
-              وارد تب «پلان» یا «پرسپکتیو 3D» شوید و با ابزار دیوار، ستون یا تیر شروع به ساخت مدل کنید تا متره و هزینه زنده محاسبه شود.
-            </p>
-          </div>
-        ) : (
-          <table className="w-full text-right text-xs border-collapse">
-            <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-[11px] text-slate-500">
-              <tr>
-                <th className="py-2 px-3 font-semibold">نام عنصر (قابل ویرایش دوطرفه)</th>
-                <th className="py-2 px-2 font-semibold">طبقه</th>
-                <th className="py-2 px-2 font-semibold">ساختار لایه‌ها</th>
-                <th className="py-2 px-2 font-semibold">مقدار متره</th>
-                <th className="py-2 px-2 font-semibold">ردیف فهرست‌بها</th>
-                <th className="py-2 px-2 font-semibold">نرخ واحد</th>
-                <th className="py-2 px-3 font-semibold">مبلغ کل</th>
-                <th className="py-2 px-2 font-semibold text-center">حذف</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.map((row) => {
-                const el = elements.find((e) => e.globalId === row.globalId);
-                if (!el) return null;
-                const comp = getCompositeForElement(el, composites);
-                const selected = el.globalId === selectedGlobalId;
-                return (
-                  <tr
-                    key={row.globalId}
-                    onClick={() => onSelectElement(el)}
-                    className={`cursor-pointer transition-colors ${
-                      selected ? 'bg-[#E6F6F3]/60' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <td className="py-1.5 px-3">
+      {/* Sub-tab Content */}
+      {subTab === 'categories' ? (
+        <div className="flex-1 overflow-auto p-4" data-testid="category-takeoff-summary">
+          {categorySummary.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-slate-500 p-8 text-center">
+              <Building2 className="w-8 h-8 text-slate-300 mb-2" />
+              <div className="font-bold text-sm text-[#0F2537]">عنصری برای خلاصه دسته‌بندی وجود ندارد</div>
+            </div>
+          ) : (
+            <table className="w-full text-right text-xs border border-slate-200 rounded-lg overflow-hidden">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">دسته المان (IFC)</th>
+                  <th className="py-2.5 px-2 font-semibold">تعداد کل</th>
+                  <th className="py-2.5 px-2 font-semibold">پوشش Qto</th>
+                  <th className="py-2.5 px-2 font-semibold">مساحت کل (مترمربع)</th>
+                  <th className="py-2.5 px-2 font-semibold">حجم کل (مترمکعب)</th>
+                  <th className="py-2.5 px-2 font-semibold">طول کل (متر)</th>
+                  <th className="py-2.5 px-2 font-semibold">وزن کل (کیلوگرم)</th>
+                  <th className="py-2.5 px-3 font-semibold">تفکیک نوع (Type)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {categorySummary.map((cat) => (
+                  <tr key={cat.category} className="hover:bg-slate-50">
+                    <td className="py-2 px-3">
+                      <div className="font-bold text-[#0F2537]">{cat.labelFa}</div>
+                      <div className="font-mono text-[10px] text-slate-400" dir="ltr">{cat.category}</div>
+                    </td>
+                    <td className="py-2 px-2 font-bold tabular-nums">{toPersianDigits(cat.elementCount)}</td>
+                    <td className="py-2 px-2 tabular-nums">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          cat.qtoElementCount === cat.elementCount
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : cat.qtoElementCount > 0
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {toPersianDigits(cat.qtoElementCount)} / {toPersianDigits(cat.elementCount)}
+                      </span>
+                    </td>
+                    <td className="py-2 px-2 tabular-nums font-semibold text-[#0E7C7B] whitespace-nowrap">
+                      {cat.totalAreaM2 > 0 ? (
+                        <>
+                          {toPersianDigits(cat.totalAreaM2)} <span className="font-mono text-[10px] opacity-80" dir="ltr">m²</span>
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-2 px-2 tabular-nums font-semibold text-sky-700 whitespace-nowrap">
+                      {cat.totalVolumeM3 > 0 ? (
+                        <>
+                          {toPersianDigits(cat.totalVolumeM3)} <span className="font-mono text-[10px] opacity-80" dir="ltr">m³</span>
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-2 px-2 tabular-nums whitespace-nowrap">
+                      {cat.totalLengthM > 0 ? (
+                        <>
+                          {toPersianDigits(cat.totalLengthM)} <span className="font-mono text-[10px] opacity-80" dir="ltr">m</span>
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-2 px-2 tabular-nums whitespace-nowrap">
+                      {cat.totalWeightKg > 0 ? (
+                        <>
+                          {toPersianDigits(cat.totalWeightKg)} <span className="font-mono text-[10px] opacity-80" dir="ltr">kg</span>
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex flex-wrap gap-1">
+                        {cat.types.slice(0, 4).map((t) => (
+                          <span
+                            key={t.name}
+                            className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700 max-w-[160px] truncate"
+                            title={`${t.name} (${t.count})`}
+                          >
+                            {t.name} ({toPersianDigits(t.count)})
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ) : subTab === 'revit_schedules' ? (
+        <div className="flex-1 flex flex-col overflow-hidden" data-testid="revit-extracted-schedules">
+          {schedules.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-slate-500 p-8 text-center">
+              <FileSpreadsheet className="w-8 h-8 text-slate-300 mb-2" />
+              <div className="font-bold text-sm text-[#0F2537]">هنوز جدولی (Schedule) برای این مدل ثبت نشده است</div>
+              <p className="text-xs text-slate-500 mt-1 max-w-md leading-5">
+                هنگام Export از Revit گزینه <strong>Export schedules as property sets</strong> را فعال کنید، یا فایل جدول خروجی‌شده به‌صورت <strong>CSV / XLSX</strong> را با دکمه «ورود جدول CSV/XLSX» در بالا اضافه کنید.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="px-4 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {schedules.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setActiveScheduleId(s.id)}
+                      className={`px-2.5 py-1 rounded-md font-semibold border transition-colors ${
+                        activeSchedule?.id === s.id
+                          ? 'bg-[#0F2537] text-white border-[#0F2537]'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{s.name}</span>
+                      <span className="opacity-70 mr-1">({toPersianDigits(s.rows.length)})</span>
+                    </button>
+                  ))}
+                </div>
+                {activeSchedule && (
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3 h-3 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2" />
                       <input
-                        value={el.name}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) =>
-                          onUpdateElement(el.globalId, (cur) => ({ ...cur, name: e.target.value }))
-                        }
-                        className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:border-[#0E7C7B] focus:bg-white rounded px-1.5 py-0.5 font-semibold text-[#0F2537] focus:outline-none"
+                        value={scheduleSearch}
+                        onChange={(e) => setScheduleSearch(e.target.value)}
+                        placeholder="جستجو در جدول..."
+                        className="rounded-md border border-slate-300 pr-6 pl-2 py-1 text-[11px] w-40"
                       />
-                    </td>
-                    <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">{el.storey}</td>
-                    <td className="py-1.5 px-2">
-                      <div className="flex items-center gap-1.5">
-                        <Layers className="w-3 h-3 text-slate-400 shrink-0" />
-                        <span className="truncate max-w-[140px] text-slate-700" title={comp.name}>
-                          {comp.code}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-1.5 px-2 font-bold text-[#0F2537] tabular-nums whitespace-nowrap">
-                      {toPersianDigits(row.quantity)} {row.unit}
-                    </td>
-                    <td className="py-1.5 px-2 text-slate-600">
-                      <div className="truncate max-w-[160px]" title={row.rateDescription}>
-                        {row.rateCode} — {row.rateDescription}
-                      </div>
-                    </td>
-                    <td className="py-1.5 px-2 text-slate-600 tabular-nums whitespace-nowrap">
-                      {formatMoney(row.unitRateRial, currency)}
-                    </td>
-                    <td className="py-1.5 px-3 font-bold text-[#0E7C7B] tabular-nums whitespace-nowrap">
-                      {formatMoney(row.amountRial, currency)}
-                    </td>
-                    <td className="py-1.5 px-2 text-center">
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => downloadScheduleCsv(activeSchedule)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>CSV</span>
+                    </button>
+                    {canManage && onDeleteSchedule && (
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteElement(el.globalId);
-                        }}
-                        className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600"
-                        title="حذف عنصر"
+                        onClick={() => onDeleteSchedule(activeSchedule.id)}
+                        className="p-1 rounded border border-rose-200 text-rose-600 hover:bg-rose-50"
+                        title="حذف جدول"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              {activeSchedule && (
+                <div className="flex-1 overflow-auto">
+                  <table className="w-full text-right text-xs border-collapse">
+                    <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-[11px] text-slate-600">
+                      <tr>
+                        {activeSchedule.columns.map((col) => (
+                          <th key={col} className="py-2 px-3 font-semibold whitespace-nowrap">
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredScheduleRows.map((row, idx) => {
+                        const matchedEl = row.globalId
+                          ? elements.find((e) => e.globalId === row.globalId)
+                          : undefined;
+                        return (
+                          <tr
+                            key={`${activeSchedule.id}_${idx}`}
+                            onClick={() => {
+                              if (matchedEl) onSelectElement(matchedEl);
+                              else if (row.globalId && onSelectGlobalId) onSelectGlobalId(row.globalId);
+                            }}
+                            className={matchedEl ? 'cursor-pointer hover:bg-[#E6F6F3]/40' : 'hover:bg-slate-50'}
+                          >
+                            {activeSchedule.columns.map((col) => {
+                              const val = row.values[col];
+                              return (
+                                <td key={col} className="py-1.5 px-3 text-slate-700 whitespace-nowrap" dir="auto">
+                                  {val === undefined || val === null || val === ''
+                                    ? '—'
+                                    : typeof val === 'boolean'
+                                      ? val
+                                        ? 'بله'
+                                        : 'خیر'
+                                      : String(val)}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        /* 2-Way Editable ArchiCAD Schedule Table */
+        <div className="flex-1 overflow-auto">
+          {filtered.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-slate-500 p-8 text-center">
+              <Building2 className="w-8 h-8 text-slate-300 mb-2" />
+              <div className="font-bold text-sm text-[#0F2537]">هنوز عنصری در این دسته ترسیم نشده است</div>
+              <p className="text-xs text-slate-500 mt-1">
+                وارد تب «پلان» یا «پرسپکتیو 3D» شوید و با ابزار دیوار، ستون یا تیر شروع به ساخت مدل کنید تا متره و هزینه زنده محاسبه شود.
+              </p>
+            </div>
+          ) : (
+            <table className="w-full text-right text-xs border-collapse">
+              <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-[11px] text-slate-500">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">نام عنصر (قابل ویرایش دوطرفه)</th>
+                  <th className="py-2 px-2 font-semibold">طبقه</th>
+                  <th className="py-2 px-2 font-semibold">ساختار / منبع</th>
+                  <th className="py-2 px-2 font-semibold">مقدار متره</th>
+                  <th className="py-2 px-2 font-semibold">ردیف فهرست‌بها</th>
+                  <th className="py-2 px-2 font-semibold">نرخ واحد</th>
+                  <th className="py-2 px-3 font-semibold">مبلغ کل</th>
+                  <th className="py-2 px-2 font-semibold text-center">حذف</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map((row) => {
+                  const el = elements.find((e) => e.globalId === row.globalId);
+                  if (!el) return null;
+                  const comp = getCompositeForElement(el, composites);
+                  const selected = el.globalId === selectedGlobalId;
+                  return (
+                    <tr
+                      key={row.globalId}
+                      onClick={() => onSelectElement(el)}
+                      className={`cursor-pointer transition-colors ${
+                        selected ? 'bg-[#E6F6F3]/60' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <td className="py-1.5 px-3">
+                        <input
+                          value={el.name}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            onUpdateElement(el.globalId, (cur) => ({ ...cur, name: e.target.value }))
+                          }
+                          className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:border-[#0E7C7B] focus:bg-white rounded px-1.5 py-0.5 font-semibold text-[#0F2537] focus:outline-none"
+                        />
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">{el.storey}</td>
+                      <td className="py-1.5 px-2">
+                        <div className="flex items-center gap-1.5">
+                          <Layers className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="truncate max-w-[110px] text-slate-700" title={el.ifcQuantitySet || comp.name}>
+                            {el.source === 'ifc_model' ? 'Qto' : el.source === 'manual_correction' ? 'دستی' : comp.code}
+                          </span>
+                          {el.ifcQuantityName && (
+                            <span className="font-mono text-[9px] text-[#0E7C7B]" dir="ltr">
+                              {el.ifcQuantityName}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 font-bold text-[#0F2537] tabular-nums whitespace-nowrap">
+                        {toPersianDigits(row.quantity)} {row.unit}
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600">
+                        <div className="truncate max-w-[160px]" title={row.rateDescription}>
+                          {row.rateCode} — {row.rateDescription}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatMoney(row.unitRateRial, currency)}
+                      </td>
+                      <td className="py-1.5 px-3 font-bold text-[#0E7C7B] tabular-nums whitespace-nowrap">
+                        {formatMoney(row.amountRial, currency)}
+                      </td>
+                      <td className="py-1.5 px-2 text-center">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteElement(el.globalId);
+                          }}
+                          className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600"
+                          title="حذف عنصر"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }

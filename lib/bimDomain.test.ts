@@ -25,6 +25,16 @@ import {
 } from './bimLibrary';
 import { parseBimSourceFile } from './bim';
 import {
+  buildCategoryTakeoffSummary,
+  formatScheduleHeaderWithUnit,
+  getQuantityUnitInfo,
+  parseCsvMatrix,
+  parseSheetsManifestJson,
+  REVIT_NO_QUANTITIES_WARNING,
+} from './ifcSemantics';
+import { buildMinimalXlsxBuffer, readXlsxFirstSheetRows } from './xlsxReader';
+import { parseIfcBufferWithWebIfc } from './webIfcClient';
+import {
   computeMiteredWallGeometries,
   createRectangularWallsFromCorners,
   createWallOrBeamFromPoints,
@@ -453,6 +463,239 @@ describe('Mitered Wall Corners & Composite Layer Continuity (L-Junction & T-Junc
     // Start edge of partition should trim flush to host wall's +Z face (z = +0.15)
     assert.ok(Math.abs(partGeom.outerQuad[0][1] - 0.15) < 1e-3);
     assert.ok(Math.abs(partGeom.outerQuad[3][1] - 0.15) < 1e-3);
+  });
+});
+
+describe('Revit IFC4 Relational Quantities, Common PSets, Schedules & Sheets Manifest', () => {
+  const revitIfc4Fixture = [
+    'ISO-10303-21;',
+    'HEADER;',
+    "FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');",
+    "FILE_NAME('revit-export.ifc','2027-01-01T10:00:00',('Architect'),('Studio'),'IFC4 Exporter','Autodesk Revit 2025','');",
+    "FILE_SCHEMA(('IFC4'));",
+    'ENDSEC;',
+    'DATA;',
+    '#1=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);',
+    '#2=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);',
+    '#3=IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);',
+    '#4=IFCUNITASSIGNMENT((#1,#2,#3));',
+    "#5=IFCPROJECT('PRJ_GUID_001',$,'Revit Test Project',$,$,$,$,$,#4);",
+    "#10=IFCBUILDINGSTOREY('STOREY_01',$,'Level 1',$,$,$,$,$,.ELEMENT.,0.);",
+    "#11=IFCBUILDINGSTOREY('STOREY_02',$,'Level 2',$,$,$,$,$,.ELEMENT.,3500.);",
+    // Minimal 3D extruded solid geometry for Wall A and Wall B so web-ifc streams real meshes
+    '#50=IFCCARTESIANPOINT((0.,0.,0.));',
+    '#51=IFCDIRECTION((0.,0.,1.));',
+    '#52=IFCDIRECTION((1.,0.,0.));',
+    '#53=IFCAXIS2PLACEMENT3D(#50,#51,#52);',
+    '#54=IFCLOCALPLACEMENT($,#53);',
+    '#55=IFCCARTESIANPOINT((0.,0.));',
+    '#56=IFCAXIS2PLACEMENT2D(#55,$);',
+    '#57=IFCRECTANGLEPROFILEDEF(.AREA.,$,#56,12500.,250.);',
+    '#58=IFCEXTRUDEDAREASOLID(#57,#53,#51,3400.);',
+    '#59=IFCSHAPEREPRESENTATION(#60,\'Body\',\'SweptSolid\',(#58));',
+    '#60=IFCGEOMETRICREPRESENTATIONCONTEXT($,\'Model\',3,1.E-5,#53,$);',
+    '#61=IFCPRODUCTDEFINITIONSHAPE($,$,(#59));',
+    '#62=IFCRECTANGLEPROFILEDEF(.AREA.,$,#56,3750.,150.);',
+    '#63=IFCEXTRUDEDAREASOLID(#62,#53,#51,3000.);',
+    '#64=IFCSHAPEREPRESENTATION(#60,\'Body\',\'SweptSolid\',(#63));',
+    '#65=IFCPRODUCTDEFINITIONSHAPE($,$,(#64));',
+    // Elements defined in order Wall A, Wall B, Column C
+    "#100=IFCWALL('WALL_A_GUID',$,'Basic Wall: Exterior 300mm',$,'Exterior 300mm',#54,#61,'101');",
+    "#101=IFCWALL('WALL_B_GUID',$,'Basic Wall: Interior 150mm',$,'Interior 150mm',#54,#65,'102');",
+    "#102=IFCCOLUMN('COL_C_GUID',$,'Concrete-Rectangular-Column: 400x400',$,'400x400',$,$,'201');",
+    "#103=IFCDOOR('DOOR_D_GUID',$,'Single-Flush: 900x2100',$,'900x2100',$,$,'301');",
+    // Spatial containment assigns actual storeys
+    "#150=IFCRELCONTAINEDINSPATIALSTRUCTURE('REL_ST1',$,$,$,(#100,#102,#103),#10);",
+    "#151=IFCRELCONTAINEDINSPATIALSTRUCTURE('REL_ST2',$,$,$,(#101),#11);",
+    // Quantities defined deliberately OUT OF ORDER (Wall B BEFORE Wall A!) to prove relational graph matching
+    "#200=IFCQUANTITYAREA('NetSideArea',$,$,11.25,$);",
+    "#201=IFCQUANTITYLENGTH('Length',$,$,3750.,$);",
+    "#202=IFCQUANTITYVOLUME('NetVolume',$,$,1.688,$);",
+    "#210=IFCELEMENTQUANTITY('QTO_B',$,'Qto_WallBaseQuantities',$,'BaseQuantities',(#200,#201,#202));",
+    "#220=IFCQUANTITYAREA('NetSideArea',$,$,42.5,$);",
+    "#221=IFCQUANTITYLENGTH('Length',$,$,12500.,$);",
+    "#222=IFCQUANTITYLENGTH('Height',$,$,3400.,$);",
+    "#223=IFCELEMENTQUANTITY('QTO_A',$,'Qto_WallBaseQuantities',$,'BaseQuantities',(#220,#221,#222));",
+    "#230=IFCQUANTITYVOLUME('NetVolume',$,$,0.56,$);",
+    "#231=IFCQUANTITYLENGTH('Length',$,$,3500.,$);",
+    "#232=IFCELEMENTQUANTITY('QTO_C',$,'Qto_ColumnBaseQuantities',$,'BaseQuantities',(#230,#231));",
+    // Common PSet + Type PSet + Revit Schedule PSet
+    "#300=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);",
+    "#301=IFCPROPERTYSINGLEVALUE('LoadBearing',$,IFCBOOLEAN(.T.),$);",
+    "#302=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('REI 120'),$);",
+    "#310=IFCPROPERTYSET('PSET_WC_A',$,'Pset_WallCommon',$,(#300,#301,#302));",
+    "#320=IFCPROPERTYSINGLEVALUE('Mark',$,IFCTEXT('W-01'),$);",
+    "#321=IFCPROPERTYSINGLEVALUE('Cost_Group',$,IFCTEXT('Masonry Exterior'),$);",
+    "#322=IFCPROPERTYSINGLEVALUE('Area_m2',$,IFCREAL(42.5),$);",
+    "#330=IFCPROPERTYSET('SCHED_WALL_A',$,'Wall Schedule',$,(#320,#321,#322));",
+    "#340=IFCPROPERTYSINGLEVALUE('Mark',$,IFCTEXT('W-02'),$);",
+    "#341=IFCPROPERTYSINGLEVALUE('Cost_Group',$,IFCTEXT('Drywall Partition'),$);",
+    "#342=IFCPROPERTYSINGLEVALUE('Area_m2',$,IFCREAL(11.25),$);",
+    "#350=IFCPROPERTYSET('SCHED_WALL_B',$,'Wall Schedule',$,(#340,#341,#342));",
+    "#360=IFCPROPERTYSINGLEVALUE('Reference',$,IFCLABEL('D-01'),$);",
+    "#361=IFCPROPERTYSET('PSET_DOOR_TYPE',$,'Pset_DoorCommon',$,(#360));",
+    "#370=IFCDOORTYPE('TYPE_DOOR_1',$,'Door 90x210',$,$,(#361),$,$,$,.DOOR.,.SINGLE_SWING_LEFT.,$,$);",
+    // Relational links (IsDefinedBy)
+    "#400=IFCRELDEFINESBYPROPERTIES('REL_QA',$,$,$,(#100),#223);",
+    "#401=IFCRELDEFINESBYPROPERTIES('REL_QB',$,$,$,(#101),#210);",
+    "#402=IFCRELDEFINESBYPROPERTIES('REL_QC',$,$,$,(#102),#232);",
+    "#403=IFCRELDEFINESBYPROPERTIES('REL_PA',$,$,$,(#100),#310);",
+    "#404=IFCRELDEFINESBYPROPERTIES('REL_SA',$,$,$,(#100),#330);",
+    "#405=IFCRELDEFINESBYPROPERTIES('REL_SB',$,$,$,(#101),#350);",
+    "#406=IFCRELDEFINESBYTYPE('REL_TD',$,$,$,(#103),#370);",
+    'ENDSEC;',
+    'END-ISO-10303-21;',
+  ].join('\n');
+
+  it('extracts out-of-order BaseQuantities, mixed units, storeys, common PSets, type PSets, and schedules via IFCRELDEFINESBYPROPERTIES', () => {
+    const res = parseBimSourceFile('revit-export.ifc', Buffer.from(revitIfc4Fixture, 'utf8'));
+    assert.equal(res.error, undefined);
+    assert.equal(res.schemaVersion, 'IFC4');
+    assert.equal(res.validationReport.unitDetected, 'mm');
+    assert.equal(res.validationReport.parsedFlags.quantities, true);
+    assert.equal(res.validationReport.parsedFlags.properties, true);
+    assert.equal(res.validationReport.status, 'ready');
+    assert.equal(res.stories.length, 2);
+    assert.equal(res.stories[1].elevation, 3.5);
+
+    const wallA = res.elements.find((e) => e.globalId === 'WALL_A_GUID')!;
+    const wallB = res.elements.find((e) => e.globalId === 'WALL_B_GUID')!;
+    const colC = res.elements.find((e) => e.globalId === 'COL_C_GUID')!;
+    const doorD = res.elements.find((e) => e.globalId === 'DOOR_D_GUID')!;
+
+    // Out-of-order Qto must bind accurately to each element (never swapped!)
+    assert.equal(wallA.value, 42.5);
+    assert.equal(wallA.ifcQuantityName, 'NetSideArea');
+    assert.equal(wallA.ifcQuantities?.Length, 12.5); // 12500 mm -> 12.5 m
+    assert.equal(wallA.source, 'ifc_model');
+    assert.equal(wallA.storey, 'Level 1');
+    assert.equal(wallA.psets?.isExternal, true);
+    assert.equal(wallA.psets?.loadBearing, true);
+    assert.equal(wallA.psets?.fireRating, 'REI 120');
+
+    assert.equal(wallB.value, 11.25);
+    assert.equal(wallB.ifcQuantities?.Length, 3.75); // 3750 mm -> 3.75 m
+    assert.equal(wallB.ifcQuantities?.NetVolume, 1.688); // m3 NOT double-scaled!
+    assert.equal(wallB.storey, 'Level 2');
+
+    assert.equal(colC.value, 0.56);
+    assert.equal(colC.normalizedUnit, 'مترمکعب');
+    assert.equal(colC.ifcQuantities?.Length, 3.5);
+
+    // Door inherited Pset_DoorCommon via IFCRELDEFINESBYTYPE
+    assert.equal(doorD.psets?.reference, 'D-01');
+
+    // Revit "Export schedules as property sets" reconstructed into tabular Schedule
+    const wallSchedule = res.schedules.find((s) => s.name === 'Wall Schedule');
+    assert.ok(wallSchedule, 'Expected Wall Schedule reconstructed from property sets');
+    assert.equal(wallSchedule.rows.length, 2);
+    assert.ok(wallSchedule.columns.includes('Mark'));
+    assert.ok(wallSchedule.columns.includes('Cost_Group'));
+    assert.ok(wallSchedule.columns.includes('Area_m2'));
+
+    // Per-category takeoff summary
+    const summary = buildCategoryTakeoffSummary(res.elements);
+    const wallSummary = summary.find((s) => s.category === 'IfcWall')!;
+    const colSummary = summary.find((s) => s.category === 'IfcColumn')!;
+    const doorSummary = summary.find((s) => s.category === 'IfcDoor')!;
+    assert.equal(wallSummary.elementCount, 2);
+    assert.equal(wallSummary.qtoElementCount, 2);
+    assert.equal(wallSummary.totalAreaM2, 53.75);
+    assert.equal(colSummary.totalVolumeM3, 0.56);
+    assert.equal(doorSummary.totalCount, 1);
+  });
+
+  it('emits exact Revit Export quantities warning when IFC has zero IfcElementQuantity', () => {
+    const noQtoIfc = [
+      'ISO-10303-21;',
+      'HEADER;',
+      "FILE_SCHEMA(('IFC4'));",
+      'ENDSEC;',
+      'DATA;',
+      '#1=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);',
+      "#10=IFCWALL('W_NO_QTO',$,'Wall Without Qto',$,$,$,$,$);",
+      'ENDSEC;',
+      'END-ISO-10303-21;',
+    ].join('\n');
+
+    const res = parseBimSourceFile('no-qto.ifc', Buffer.from(noQtoIfc, 'utf8'));
+    assert.equal(res.validationReport.parsedFlags.quantities, false);
+    assert.equal(res.validationReport.status, 'partially_readable');
+    assert.ok(res.validationReport.warnings.includes(REVIT_NO_QUANTITIES_WARNING));
+  });
+
+  it('parses Revit sheets.json manifest and RFC-4180 CSV schedules accurately', () => {
+    const manifest = JSON.stringify({
+      sheets: [
+        { name: 'A-101 - Floor Plan', file: 'A-101.pdf', discipline: 'Architecture' },
+        { name: 'S-201 - Framing Plan', file: 'S-201.dwg', discipline: 'Structure', scale: '1:50' },
+      ],
+    });
+    const parsedManifest = parseSheetsManifestJson(manifest);
+    assert.equal(parsedManifest.warnings.length, 0);
+    assert.equal(parsedManifest.sheets.length, 2);
+    assert.equal(parsedManifest.sheets[0].code, 'A-101');
+    assert.equal(parsedManifest.sheets[0].title, 'Floor Plan');
+    assert.equal(parsedManifest.sheets[0].file, 'A-101.pdf');
+    assert.equal(parsedManifest.sheets[0].discipline, 'Architecture');
+    assert.equal(parsedManifest.sheets[1].scale, '1:50');
+
+    const csv = '\uFEFF"Mark","Type","Area, m2"\r\n"W-01","Exterior 300mm","42.5"\r\n"W-02","Interior 150mm","11.25"';
+    const matrix = parseCsvMatrix(csv);
+    assert.equal(matrix.length, 3);
+    assert.deepEqual(matrix[0], ['Mark', 'Type', 'Area, m2']);
+    assert.deepEqual(matrix[1], ['W-01', 'Exterior 300mm', '42.5']);
+
+    // Zero-dependency XLSX round-trip check (no external xlsx/exceljs package required)
+    const xlsxBuf = buildMinimalXlsxBuffer([
+      ['Mark', 'Family', 'NetSideArea', 'NetVolume'],
+      ['W-01', 'Exterior Wall 300mm', '42.5', '12.75'],
+      ['C-01', 'Concrete Column 400x400', '4.8', '0.56'],
+    ]);
+    const xlsxRows = readXlsxFirstSheetRows(xlsxBuf);
+    assert.equal(xlsxRows.length, 3);
+    assert.deepEqual(xlsxRows[0].cells, ['Mark', 'Family', 'NetSideArea', 'NetVolume']);
+    assert.deepEqual(xlsxRows[1].cells, ['W-01', 'Exterior Wall 300mm', '42.5', '12.75']);
+
+    // Unit labeling for UI inspector & CSV export headers
+    assert.equal(getQuantityUnitInfo('NetSideArea').symbol, 'm²');
+    assert.equal(getQuantityUnitInfo('NetVolume').symbol, 'm³');
+    assert.equal(getQuantityUnitInfo('Length').symbol, 'm');
+    assert.equal(getQuantityUnitInfo('GrossWeight').symbol, 'kg');
+    assert.equal(getQuantityUnitInfo('Count').symbol, 'EA');
+    assert.equal(formatScheduleHeaderWithUnit('NetSideArea'), 'NetSideArea (m²)');
+    assert.equal(formatScheduleHeaderWithUnit('Length'), 'Length (m)');
+    assert.equal(formatScheduleHeaderWithUnit('Area_m2'), 'Area_m2');
+    assert.equal(formatScheduleHeaderWithUnit('Mark'), 'Mark');
+  });
+
+  it('extracts BaseQuantities, storeys, and schedules live through web-ifc WASM', async () => {
+    const buf = Buffer.from(revitIfc4Fixture, 'utf8');
+    const wasmRes = await parseIfcBufferWithWebIfc(new Uint8Array(buf), '');
+    assert.equal(wasmRes.schemaVersion, 'IFC4');
+    assert.equal(wasmRes.unitDetected, 'mm');
+    assert.equal(wasmRes.hasExplicitQuantities, true);
+    assert.equal(wasmRes.hasPropertySets, true);
+    assert.equal(wasmRes.stories.length, 2);
+    const wallSched = wasmRes.schedules.find((s) => s.name === 'Wall Schedule');
+    assert.ok(wallSched, 'Expected Wall Schedule from web-ifc WASM');
+    assert.equal(wallSched.rows.length, 2);
+    // Verify real streamed 3D meshes carry exact out-of-order BaseQuantities, Common PSets, and Storeys!
+    assert.ok(wasmRes.meshes.length >= 2, `Expected >=2 meshes, got ${wasmRes.meshes.length}`);
+    const wA = wasmRes.elements.find((e) => e.globalId === 'WALL_A_GUID');
+    const wB = wasmRes.elements.find((e) => e.globalId === 'WALL_B_GUID');
+    assert.ok(wA && wB, 'Expected Wall A and Wall B in web-ifc elements');
+    assert.equal(wA.value, 42.5);
+    assert.equal(wA.ifcQuantityName, 'NetSideArea');
+    assert.equal(wA.ifcQuantities?.Length, 12.5);
+    assert.equal(wA.ifcQuantities?.Height, 3.4);
+    assert.equal(wA.storey, 'Level 1');
+    assert.equal(wA.psets?.isExternal, true);
+    assert.equal(wA.psets?.fireRating, 'REI 120');
+    assert.equal(wB.value, 11.25);
+    assert.equal(wB.ifcQuantities?.Length, 3.75);
+    assert.equal(wB.ifcQuantities?.NetVolume, 1.688);
+    assert.equal(wB.storey, 'Level 2');
   });
 });
 

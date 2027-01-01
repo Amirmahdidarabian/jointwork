@@ -75,6 +75,12 @@ export async function GET(
     headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
   }
 
+  // The embedded design workspace renders project PDFs from an authenticated blob.
+  if (url.searchParams.get('preview') === 'bim' && ext === 'pdf') {
+    headers['Content-Type'] = 'application/octet-stream';
+    delete headers['Content-Disposition'];
+    headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+  }
   const webStream = Readable.toWeb(opened.stream) as ReadableStream<Uint8Array>;
   return new NextResponse(webStream, {
     status: 200,

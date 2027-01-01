@@ -74,6 +74,7 @@ import {
   type SnapOptions,
 } from '@/lib/bimCad';
 import { toPersianDigits } from '@/lib/jalali';
+import { getQuantityUnitInfo } from '@/lib/ifcSemantics';
 import type {
   BimElementQuantity,
   BimModelVersion,
@@ -1511,9 +1512,22 @@ export function BimRightNavigatorDock({
                     </div>
                   </div>
 
-                  {/* 5. IFC Qto vs Geometry Quantities */}
-                  <div className="rounded-lg border border-slate-200 p-2.5 space-y-1">
-                    <div className="text-[10px] font-bold text-slate-400">۵. مقادیر IFC در برابر هندسی</div>
+                  {/* 5. IFC Qto vs Geometry Quantities & Property Sets */}
+                  <div className="rounded-lg border border-slate-200 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-400">
+                      <span>۵. مقادیر IFC در برابر هندسی</span>
+                      {firstSel.ifcQuantitySet && (
+                        <span className="font-mono text-[#0E7C7B] truncate max-w-[120px]" dir="ltr" title={firstSel.ifcQuantitySet}>
+                          {firstSel.ifcQuantitySet}
+                        </span>
+                      )}
+                    </div>
+                    {firstSel.ifcTypeName && (
+                      <div className="flex items-center justify-between text-[10px] text-slate-600">
+                        <span>نوع IFC:</span>
+                        <span className="font-mono truncate max-w-[140px]" dir="ltr">{firstSel.ifcTypeName}</span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500">مقدار متره فعال:</span>
                       <span className="font-bold text-[#0E7C7B] tabular-nums">
@@ -1524,12 +1538,28 @@ export function BimRightNavigatorDock({
                       <span>منبع مقدار:</span>
                       <span className="font-semibold">
                         {firstSel.source === 'ifc_model'
-                          ? 'مقدار IFC Qto'
+                          ? `مقدار IFC Qto${firstSel.ifcQuantityName ? ` (${firstSel.ifcQuantityName})` : ''}`
                           : firstSel.source === 'manual_correction'
                             ? 'اصلاح دستی'
                             : 'محاسبه‌شده از هندسه'}
                       </span>
                     </div>
+                    {firstSel.ifcQuantities && Object.keys(firstSel.ifcQuantities).length > 0 && (
+                      <div className="mt-1 rounded border border-[#0E7C7B]/20 bg-[#E6F6F3]/40 p-1.5 space-y-0.5">
+                        <div className="text-[9px] font-bold text-[#0B5D56]">BaseQuantities / IfcElementQuantity</div>
+                        {Object.entries(firstSel.ifcQuantities).map(([qKey, qVal]) => {
+                          const unitInfo = getQuantityUnitInfo(qKey);
+                          return (
+                            <div key={qKey} className="flex items-center justify-between text-[10px]">
+                              <span className="font-mono text-slate-600 truncate max-w-[115px]" dir="ltr">{qKey}</span>
+                              <span className="font-mono font-bold text-[#0F2537] tabular-nums whitespace-nowrap" dir="ltr">
+                                {qVal}{unitInfo.symbol ? ` ${unitInfo.symbol}` : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     {firstSel.ifcExportedValue !== undefined &&
                       firstSel.geometryDerivedValue !== undefined &&
                       Math.abs(firstSel.ifcExportedValue - firstSel.geometryDerivedValue) > 0.05 && (
@@ -1540,6 +1570,30 @@ export function BimRightNavigatorDock({
                           </span>
                         </div>
                       )}
+                    {firstSel.ifcPropertySets && Object.keys(firstSel.ifcPropertySets).length > 0 && (
+                      <details className="mt-1 rounded border border-slate-200 bg-slate-50/70">
+                        <summary className="cursor-pointer px-2 py-1 text-[10px] font-bold text-slate-600 select-none">
+                          Property Sets ({toPersianDigits(Object.keys(firstSel.ifcPropertySets).length)})
+                        </summary>
+                        <div className="px-2 pb-1.5 space-y-1.5 max-h-40 overflow-y-auto">
+                          {Object.entries(firstSel.ifcPropertySets).map(([psetName, props]) => (
+                            <div key={psetName} className="border-t border-slate-200 pt-1">
+                              <div className="font-mono text-[9px] font-bold text-[#0E7C7B] truncate" dir="ltr" title={psetName}>
+                                {psetName}
+                              </div>
+                              {Object.entries(props).slice(0, 12).map(([pk, pv]) => (
+                                <div key={pk} className="flex items-center justify-between gap-2 text-[9px] text-slate-600">
+                                  <span className="font-mono truncate max-w-[100px]" dir="ltr">{pk}</span>
+                                  <span className="truncate max-w-[110px] font-semibold text-[#0F2537]" dir="auto">
+                                    {typeof pv === 'boolean' ? (pv ? 'بله' : 'خیر') : String(pv)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                   </div>
 
                   {/* 6. Layer & Lock + 7. Classification */}

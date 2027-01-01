@@ -130,7 +130,12 @@ export default function ProjectBimPage() {
   const { state, getProject, can, apiFetch, refresh, showToast } = useJointwork();
 
   type Tab = 'design' | 'viewer' | 'compare' | 'rates' | 'estimate';
-  const [chosenTab, setActiveTab] = useState<Tab | null>(null);
+  const [chosenTab, setActiveTab] = useState<Tab | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const sp = new URLSearchParams(window.location.search);
+    return sp.get('tab') === 'design' && !sp.has('versionId') ? 'design' : null;
+  });
+  const [editorImportId, setEditorImportId] = useState('');
   const [designLoaded, setDesignLoaded] = useState(false);
   const [expandedWorkbench, setExpandedWorkbench] = useState<boolean>(false);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
@@ -219,6 +224,7 @@ export default function ProjectBimPage() {
   const [compositeModalId, setCompositeModalId] = useState<string>('EXT_W30');
   const [newModelModalOpen, setNewModelModalOpen] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [importModalInitialTab, setImportModalInitialTab] = useState<'versions' | 'upload'>('versions');
   const [libraryModalOpen, setLibraryModalOpen] = useState<boolean>(false);
   const [coordsModalOpen, setCoordsModalOpen] = useState<boolean>(false);
   const [toolSettingsOpen, setToolSettingsOpen] = useState<boolean>(false);
@@ -282,14 +288,7 @@ export default function ProjectBimPage() {
     [state?.decisions, projectId]
   );
 
-  const activeTab = chosenTab ?? (versions.length ? 'viewer' : 'design');
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('tab') === 'design' && !params.has('versionId')) setActiveTab('design');
-  }, [projectId]);
-  useEffect(() => {
-    if (activeTab === 'design' && project) setDesignLoaded(true);
-  }, [activeTab, project]);
+  const activeTab = chosenTab ?? 'design';
 
   const openedLink = useRef('');
   useEffect(() => {
@@ -308,16 +307,18 @@ export default function ProjectBimPage() {
   const sourceRevision = state?.files.find(file =>
     file.projectId === projectId && file.id === activeVersion?.fileId
   )?.versions.find(v => v.fileName === activeVersion?.fileName && v.uploadedAt === activeVersion.uploadedAt);
-  const restoreUrl = activeVersion?.fileId && sourceRevision && sourceRevision.fileName === 'building-design.ifc'
-    ? '/api/files/' + encodeURIComponent(activeVersion.fileId) + '?version=' + sourceRevision.version
-    : null;
+  const restoreUrl =
+    activeVersion?.fileId &&
+    sourceRevision &&
+    sourceRevision.fileName.toLowerCase().endsWith('.ifc')
+      ? '/api/files/' + encodeURIComponent(activeVersion.fileId) + '?version=' + sourceRevision.version
+      : null;
   const restoreId = activeVersion?.id;
   const [restoreFailure, setRestoreFailure] = useState('');
   useEffect(() => {
     if (activeTab !== 'viewer' || !restoreId || !restoreUrl || liveIfcMeshesByVersion[restoreId]) return;
     const controller = new AbortController();
     const { signal } = controller;
-    setRestoreFailure('');
     void (async () => {
       const response = await apiFetch(restoreUrl, { signal });
       if (!response.ok) throw new Error('IFC unavailable');
@@ -325,7 +326,10 @@ export default function ProjectBimPage() {
       if (signal.aborted) return;
       const { meshes } = await parseIfcInBrowserWithWebIfc(new File([blob], 'building-design.ifc'));
       if (!meshes.length) throw new Error('Missing IFC meshes');
-      if (!signal.aborted) setLiveIfcMeshesByVersion(prev => ({ ...prev, [restoreId]: meshes }));
+      if (!signal.aborted) {
+        setRestoreFailure(prev => (prev === restoreId ? '' : prev));
+        setLiveIfcMeshesByVersion(prev => ({ ...prev, [restoreId]: meshes }));
+      }
     })().catch(() => { if (!signal.aborted) setRestoreFailure(restoreId); });
     return () => controller.abort();
   }, [activeTab, restoreId, restoreUrl, apiFetch, liveIfcMeshesByVersion]);
@@ -1153,11 +1157,153 @@ export default function ProjectBimPage() {
     }
   };
 
+  const handleAttachSheetFile = async (file: File, targetVersionId?: string) => {
+    const vid = targetVersionId || activeVersion?.id;
+    if (!vid) return false;
+    setBusy(true);
+    setPageError(null);
+    try {
+      const fd = new FormData();
+      fd.append('action', 'attach_bim_sheet');
+      fd.append('projectId', projectId);
+      fd.append('versionId', vid);
+      fd.append('file', file);
+      const res = await apiFetch('/api/bim', { method: 'POST', body: fd });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در پیوست شیت');
+      await refresh();
+      showToast(`شیت «${file.name}» با موفقیت به مدل لینک شد.`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در پیوست شیت';
+      setPageError(msg);
+      showToast(msg, 'error');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplySheetsManifestFile = async (file: File, targetVersionId?: string) => {
+    const vid = targetVersionId || activeVersion?.id;
+    if (!vid) return false;
+    setBusy(true);
+    setPageError(null);
+    try {
+      const manifestJson = await file.text();
+      const res = await apiFetch('/api/bim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'apply_sheets_manifest',
+          projectId,
+          versionId: vid,
+          manifestJson,
+        }),
+      });
+      const data = (await res.json()) as { linkedCount?: number; error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در خواندن sheets.json');
+      await refresh();
+      showToast(`${toPersianDigits(data.linkedCount ?? 0)} شیت از فایل sheets.json ثبت شد.`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در اعمال sheets.json';
+      setPageError(msg);
+      showToast(msg, 'error');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSheet = async (sheetId: string) => {
+    if (!activeVersion) return;
+    setBusy(true);
+    setPageError(null);
+    try {
+      const res = await apiFetch('/api/bim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_bim_sheet',
+          projectId,
+          versionId: activeVersion.id,
+          sheetId,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در حذف شیت');
+      await refresh();
+      showToast('شیت پیوست حذف شد.');
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : 'خطا در حذف شیت');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportBimScheduleFile = async (file: File, targetVersionId?: string) => {
+    const vid = targetVersionId || activeVersion?.id;
+    if (!vid) return false;
+    setBusy(true);
+    setPageError(null);
+    try {
+      const fd = new FormData();
+      fd.append('action', 'import_bim_schedule');
+      fd.append('projectId', projectId);
+      fd.append('versionId', vid);
+      fd.append('scheduleName', file.name.replace(/\.[^.]+$/, ''));
+      fd.append('file', file);
+      const res = await apiFetch('/api/bim', { method: 'POST', body: fd });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در ورود جدول');
+      await refresh();
+      showToast(`جدول «${file.name}» با موفقیت وارد شد.`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در ورود جدول CSV/XLSX';
+      setPageError(msg);
+      showToast(msg, 'error');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteBimSchedule = async (scheduleId: string) => {
+    if (!activeVersion) return;
+    setBusy(true);
+    setPageError(null);
+    try {
+      const res = await apiFetch('/api/bim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_bim_schedule',
+          projectId,
+          versionId: activeVersion.id,
+          scheduleId,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'خطا در حذف جدول');
+      await refresh();
+      showToast('جدول حذف شد.');
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : 'خطا در حذف جدول');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleUploadModalFile = async (payload: {
     file: File;
     modelName: string;
     discipline: DisciplineKey;
     versionNote: string;
+    sheetFiles?: File[];
+    scheduleFiles?: File[];
+    sheetsManifestFile?: File | null;
   }): Promise<boolean> => {
     setBusy(true);
     setPageError(null);
@@ -1179,6 +1325,15 @@ export default function ProjectBimPage() {
             fd.append('clientElements', JSON.stringify(webIfcRes.elements));
             fd.append('schemaVersion', webIfcRes.schemaVersion);
           }
+          if (webIfcRes.schedules.length > 0) {
+            fd.append('clientSchedules', JSON.stringify(webIfcRes.schedules));
+          }
+          if (webIfcRes.stories.length > 0) {
+            fd.append('clientStories', JSON.stringify(webIfcRes.stories));
+          }
+          fd.append('clientHasExplicitQuantities', String(webIfcRes.hasExplicitQuantities));
+          fd.append('clientHasPropertySets', String(webIfcRes.hasPropertySets));
+          fd.append('clientUnitDetected', webIfcRes.unitDetected);
           if (webIfcRes.meshes.length > 0) {
             parsedMeshes = webIfcRes.meshes;
           }
@@ -1189,7 +1344,7 @@ export default function ProjectBimPage() {
 
       const res = await apiFetch('/api/bim', { method: 'POST', body: fd });
       const data = (await res.json()) as {
-        bimVersion?: { id: string; fileName: string };
+        bimVersion?: { id: string; fileName: string; validationReport?: BimImportValidationReport };
         validationReport?: BimImportValidationReport;
         error?: string;
       };
@@ -1199,19 +1354,73 @@ export default function ProjectBimPage() {
         showToast(msg, 'error');
         return false;
       }
-      if (data.bimVersion?.id) {
+
+      const createdId = data.bimVersion?.id;
+      const failed: string[] = [];
+      async function attach(body: FormData | string, name: string) {
+        try {
+          const response = await apiFetch('/api/bim', {
+            method:'POST', body,
+            ...(typeof body === 'string' ? {headers:{'Content-Type':'application/json'}} : {}),
+          });
+          if (!response.ok) failed.push(name);
+        } catch { failed.push(name); }
+      }
+      if (createdId) {
         if (parsedMeshes) {
           setLiveIfcMeshesByVersion((prev) => ({
             ...prev,
-            [data.bimVersion!.id]: parsedMeshes!,
+            [createdId]: parsedMeshes!,
           }));
         }
+        // Allow opening the imported version even when an attachment failed.
+        // Upload any companion Revit sheets, schedules, and sheets.json manifest
+        const sheetFiles = payload.sheetFiles ?? [];
+        for (const sf of sheetFiles) {
+          const sfd = new FormData();
+          sfd.append('action', 'attach_bim_sheet');
+          sfd.append('projectId', projectId);
+          sfd.append('versionId', createdId);
+          sfd.append('file', sf);
+          await attach(sfd, sf.name);
+        }
+        if (payload.sheetsManifestFile) {
+          const manifestJson = await payload.sheetsManifestFile.text().catch(() => '');
+          if (manifestJson.trim()) {
+            await attach(JSON.stringify({ action:'apply_sheets_manifest', projectId, versionId:createdId, manifestJson }),payload.sheetsManifestFile.name);
+          } else failed.push(payload.sheetsManifestFile.name);
+        }
+        const schedFiles = payload.scheduleFiles ?? [];
+        for (const scf of schedFiles) {
+          const scfd = new FormData();
+          scfd.append('action', 'import_bim_schedule');
+          scfd.append('projectId', projectId);
+          scfd.append('versionId', createdId);
+          scfd.append('scheduleName', scf.name.replace(/\.[^.]+$/, ''));
+          scfd.append('file', scf);
+          await attach(scfd, scf.name);
+        }
+
         setDraftState(null);
-        setSelectedVersionId(data.bimVersion.id);
-        setRevisedId(data.bimVersion.id);
+        setSelectedVersionId(createdId);
+        setRevisedId(createdId);
+        if (activeTab === 'design') {
+          setActiveTab('design');
+          setEditorImportId(createdId);
+        } else setActiveTab('viewer');
       }
       await refresh();
-      showToast('فایل IFC با موفقیت اعتبارسنجی و بارگذاری شد.');
+      if (failed.length) {
+        showToast('مدل ثبت شد. بارگذاری این پیوست‌ها ناموفق بود » ' + failed.join('، '), 'error');
+        return true;
+      }
+      const missingQto = data.bimVersion?.validationReport?.parsedFlags.quantities === false;
+      showToast(
+        missingQto
+          ? 'فایل IFC بارگذاری شد، اما IfcElementQuantity یافت نشد — هنگام Export از Revit گزینه Export quantities را فعال کنید.'
+          : 'فایل IFC (و فایل‌های همراه) با موفقیت اعتبارسنجی و بارگذاری شد.',
+        missingQto ? 'info' : 'success'
+      );
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'خطای بارگذاری فایل BIM';
@@ -1623,7 +1832,10 @@ export default function ProjectBimPage() {
                   type="button"
                   data-testid={`bim-main-tab-${tab.key}`}
                   aria-pressed={active}
-                  onClick={() => setActiveTab(tab.key as Tab)}
+                  onClick={() => {
+                    if (activeTab === 'design' || tab.key === 'design') setDesignLoaded(true);
+                    setActiveTab(tab.key as Tab);
+                  }}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
                     active
                       ? 'bg-[#0F2537] text-white'
@@ -1671,7 +1883,10 @@ export default function ProjectBimPage() {
           <button
             type="button"
             data-testid="open-import-modal-btn"
-            onClick={() => setImportModalOpen(true)}
+            onClick={() => {
+              setImportModalInitialTab(versions.length === 0 ? 'upload' : 'versions');
+              setImportModalOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap"
           >
             <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
@@ -1708,8 +1923,37 @@ export default function ProjectBimPage() {
             busy={busy}
             publish={async payload => {
               const ok = await handleUploadModalFile(payload);
-              if (ok) setActiveTab('viewer');
+
               return ok;
+            }}
+            versions={versions}
+            requestedId={editorImportId}
+            onLoaded={() => setEditorImportId('')}
+            sheetFile={async (id,revision) => {
+              if (!versions.some(v=>v.sheets?.some(sh=>sh.fileId===id && (sh.fileVersion ?? 1)===revision))) throw Error('شیت در دسترس نیست');
+              const res=await apiFetch('/api/files/'+encodeURIComponent(id)+'?version='+revision+'&inline=1&preview=bim');
+              if (!res.ok) throw Error('خطای دریافت فایل شیت');
+              return res.blob();
+            }}
+            loadPackage={async id => {
+              const version=versions.find(v=>v.id===id);
+              if (!version) throw Error('نسخه در دسترس نیست');
+              const revision=state.files.find(f=>f.projectId===projectId && f.id===version.fileId)?.versions
+                .find(v=>v.fileName===version.fileName && v.uploadedAt===version.uploadedAt);
+              let meshes=liveIfcMeshesByVersion[id];
+              if (!meshes?.length && version.fileId && revision) {
+                const res=await apiFetch('/api/files/'+encodeURIComponent(version.fileId)+'?version='+revision.version);
+                if (!res.ok) throw Error('دریافت فایل مدل ناموفق بود');
+                const file=new File([await res.blob()],version.fileName);
+                try { meshes=(await parseIfcInBrowserWithWebIfc(file)).meshes; }
+                catch { return {version, text:await file.text(), projectId}; }
+                if (!meshes.length) return {version, text:await file.text(), projectId};
+              }
+              return {version, meshes, projectId};
+            }}
+            onOpenFullIfcImport={() => {
+              setImportModalInitialTab('upload');
+              setImportModalOpen(true);
             }}
           />
         </div>
@@ -1837,6 +2081,57 @@ export default function ProjectBimPage() {
                       key="bim-center-viewport-column"
                       className="flex-1 min-w-0 flex flex-col bg-white overflow-hidden"
                     >
+                      {!expandedWorkbench && (
+                        <div
+                          dir="rtl"
+                          className="h-9 px-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto"
+                        >
+                          <div className="flex items-end gap-0.5 h-full pt-1 shrink-0">
+                            {(
+                              [
+                                { id: '3d', label: 'پرسپکتیو 3D', icon: Cuboid },
+                                {
+                                  id: 'schedule',
+                                  label: `متره و جداول${(activeVersion.schedules?.length ?? 0) > 0 ? ` (${toPersianDigits(activeVersion.schedules!.length)})` : ''}`,
+                                  icon: Table2,
+                                },
+                                {
+                                  id: 'sheet',
+                                  label: `مشاهده نقشه‌ها / شیت‌ها${(activeVersion.sheets ?? []).filter((s) => s.kind === 'attached').length > 0 ? ` (${toPersianDigits((activeVersion.sheets ?? []).filter((s) => s.kind === 'attached').length)})` : ''}`,
+                                  icon: FileText,
+                                },
+                              ] as const
+                            ).map((vw) => {
+                              const Icon = vw.icon;
+                              const active = (viewMode === '3d' || viewMode === 'schedule' || viewMode === 'sheet' ? viewMode : '3d') === vw.id;
+                              return (
+                                <button
+                                  key={vw.id}
+                                  type="button"
+                                  data-testid={`bim-compact-viewtab-${vw.id}`}
+                                  onClick={() => setViewMode(vw.id)}
+                                  className={`h-full px-2.5 rounded-t flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                                    active
+                                      ? 'bg-white text-[#0F2537] border-t-2 border-t-[#0E7C7B] border-x border-slate-200 -mb-px'
+                                      : 'text-slate-600 hover:text-[#0F2537] hover:bg-slate-200/50'
+                                  }`}
+                                >
+                                  <Icon className="w-3.5 h-3.5" />
+                                  <span>{vw.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleExpandWorkbench}
+                            className="px-2.5 py-1 rounded bg-[#0F2537] text-white text-[11px] font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0"
+                          >
+                            میزکار کامل
+                          </button>
+                        </div>
+                      )}
+
                       {expandedWorkbench && (
                         <div
                           dir="rtl"
@@ -1909,7 +2204,9 @@ export default function ProjectBimPage() {
                       <div className="flex-1 min-h-0 relative">
                         <div
                           className={
-                            !expandedWorkbench || viewMode === '3d' ? 'w-full h-full' : 'hidden'
+                            viewMode !== 'schedule' && viewMode !== 'sheet' && (!expandedWorkbench || viewMode === '3d')
+                              ? 'w-full h-full'
+                              : 'hidden'
                           }
                         >
                           <BimThreeViewer
@@ -1967,7 +2264,7 @@ export default function ProjectBimPage() {
                           />
                         </div>
 
-                        {expandedWorkbench && viewMode === 'schedule' && (
+                        {viewMode === 'schedule' && (
                           <InteractiveScheduleView
                             elements={displayedElements}
                             composites={composites}
@@ -1975,9 +2272,20 @@ export default function ProjectBimPage() {
                             catalog={activeCatalog}
                             currency={currency}
                             selectedGlobalId={selectedGlobalId}
+                            schedules={activeVersion.schedules}
+                            hasExplicitQuantities={activeVersion.validationReport?.parsedFlags.quantities}
+                            isIfcSource={activeVersion.sourceFormat === 'ifc' || activeVersion.fileName.toLowerCase().endsWith('.ifc')}
+                            canManage={canManageBim}
+                            busy={busy}
                             onSelectElement={(el) => setSelectedIds([el.globalId])}
+                            onSelectGlobalId={(gid) => {
+                              setSelectedIds([gid]);
+                              setViewMode('3d');
+                            }}
                             onUpdateElement={handleUpdateElement}
                             onDeleteElement={handleDeleteElement}
+                            onImportScheduleFile={(f) => void handleImportBimScheduleFile(f)}
+                            onDeleteSchedule={(sid) => void handleDeleteBimSchedule(sid)}
                             onJumpToEstimate={() => {
                               handleCollapseWorkbench();
                               setActiveTab('estimate');
@@ -1985,9 +2293,9 @@ export default function ProjectBimPage() {
                           />
                         )}
 
-                        {expandedWorkbench && viewMode !== '3d' && viewMode !== 'schedule' && (
+                        {(viewMode === 'sheet' || (expandedWorkbench && viewMode !== '3d' && viewMode !== 'schedule')) && (
                           <BimArchitecturalViews
-                            mode={viewMode}
+                            mode={viewMode === 'sheet' ? 'sheet' : viewMode}
                             projectName={project.title}
                             version={activeVersion}
                             elements={displayedElements}
@@ -2020,6 +2328,11 @@ export default function ProjectBimPage() {
                             traceEnabled={traceEnabled}
                             detailLevel={detailLevel}
                             canEdit={canManageBim}
+                            canManageSheets={canManageBim}
+                            busySheets={busy}
+                            onAttachSheetFile={(f) => void handleAttachSheetFile(f)}
+                            onApplySheetsManifestFile={(f) => void handleApplySheetsManifestFile(f)}
+                            onDeleteSheet={(sid) => void handleDeleteSheet(sid)}
                             onSelectElement={handleSelectElementFromViewport}
                             onAddElement={handleAddElement}
                             onAddElements={handleAddElements}
@@ -2892,7 +3205,9 @@ export default function ProjectBimPage() {
 
       {/* Model Versions & Honest IFC Validation/Import Modal */}
       <ImportBimModal
+        key={importModalOpen ? `import_${importModalInitialTab}` : 'import_closed'}
         open={importModalOpen}
+        initialTab={importModalInitialTab}
         versions={versions}
         activeVersionId={activeVersion?.id || ''}
         nextVersionNumber={nextVersionNumber}

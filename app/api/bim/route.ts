@@ -17,6 +17,11 @@ import {
   getDefaultBimSheets,
   parseBimSourceFile,
 } from '@/lib/bim';
+import {
+  detectSheetSourceByFileName,
+  parseCsvMatrix,
+  parseSheetsManifestJson,
+} from '@/lib/ifcSemantics';
 import { areUnitsEquivalent } from '@/lib/units';
 import {
   buildSanitizedFavorite,
@@ -34,15 +39,190 @@ import {
   type Vec3,
 } from '@/lib/bimCoordinates';
 import type {
+  BimDrawingSheet,
   BimElementQuantity,
+  BimExtractedSchedule,
   BimImportValidationReport,
   BimModelVersion,
+  BimStoryLevel,
   ChangeCostEstimate,
   ConstructionStage,
   DisciplineKey,
+  ProjectFile,
   ScheduleOfRatesCatalog,
   ScheduleOfRatesItem,
 } from '@/lib/types';
+
+function sanitizeIfcQuantities(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 40) break;
+    const key = String(k).trim().slice(0, 64);
+    const num = Number(v);
+    if (key && Number.isFinite(num)) {
+      out[key] = Math.round(num * 1000) / 1000;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function sanitizeIfcPropertySets(
+  raw: unknown
+): Record<string, Record<string, string | number | boolean>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, Record<string, string | number | boolean>> = {};
+  let setCount = 0;
+  for (const [setNameRaw, propsRaw] of Object.entries(raw as Record<string, unknown>)) {
+    if (setCount >= 24) break;
+    if (!propsRaw || typeof propsRaw !== 'object' || Array.isArray(propsRaw)) continue;
+    const setName = String(setNameRaw).trim().slice(0, 80);
+    if (!setName) continue;
+    const cleanProps: Record<string, string | number | boolean> = {};
+    let propCount = 0;
+    for (const [pkRaw, pv] of Object.entries(propsRaw as Record<string, unknown>)) {
+      if (propCount >= 40) break;
+      const pk = String(pkRaw).trim().slice(0, 64);
+      if (!pk) continue;
+      if (typeof pv === 'boolean') {
+        cleanProps[pk] = pv;
+        propCount += 1;
+      } else if (typeof pv === 'number' && Number.isFinite(pv)) {
+        cleanProps[pk] = Math.round(pv * 1000) / 1000;
+        propCount += 1;
+      } else if (typeof pv === 'string') {
+        const trimmed = pv.trim().slice(0, 200);
+        if (trimmed) {
+          cleanProps[pk] = trimmed;
+          propCount += 1;
+        }
+      }
+    }
+    if (propCount > 0) {
+      out[setName] = cleanProps;
+      setCount += 1;
+    }
+  }
+  return setCount > 0 ? out : undefined;
+}
+
+function sanitizeClientSchedules(raw: unknown): BimExtractedSchedule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BimExtractedSchedule[] = [];
+  for (const item of raw.slice(0, 40)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name || '').trim().slice(0, 120);
+    if (!name) continue;
+    const columns = Array.isArray(obj.columns)
+      ? obj.columns.map((c) => String(c).trim().slice(0, 64)).filter(Boolean).slice(0, 40)
+      : [];
+    const rowsRaw = Array.isArray(obj.rows) ? obj.rows.slice(0, 500) : [];
+    const rows = rowsRaw
+      .map((r) => {
+        if (!r || typeof r !== 'object') return null;
+        const robj = r as Record<string, unknown>;
+        const valsRaw = (robj.values && typeof robj.values === 'object' ? robj.values : {}) as Record<string, unknown>;
+        const values: Record<string, string | number | boolean> = {};
+        for (const [k, v] of Object.entries(valsRaw).slice(0, 40)) {
+          const kk = String(k).trim().slice(0, 64);
+          if (!kk) continue;
+          if (typeof v === 'boolean') values[kk] = v;
+          else if (typeof v === 'number' && Number.isFinite(v)) values[kk] = Math.round(v * 1000) / 1000;
+          else if (v !== null && v !== undefined) values[kk] = String(v).trim().slice(0, 200);
+        }
+        return {
+          globalId: robj.globalId ? String(robj.globalId).slice(0, 64) : undefined,
+          elementName: robj.elementName ? String(robj.elementName).slice(0, 120) : undefined,
+          values,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    if (columns.length > 0 && rows.length > 0) {
+      out.push({
+        id: String(obj.id || `sch_${Date.now()}_${out.length}`).slice(0, 64),
+        name,
+        source: obj.source === 'csv_xlsx' ? 'csv_xlsx' : 'ifc_pset',
+        sourceFileName: obj.sourceFileName ? String(obj.sourceFileName).slice(0, 160) : undefined,
+        sourceFileId: obj.sourceFileId ? String(obj.sourceFileId).slice(0, 64) : undefined,
+        sourceFileVersion: Number.isFinite(Number(obj.sourceFileVersion)) ? Number(obj.sourceFileVersion) : undefined,
+        columns,
+        rows,
+        importedAt: obj.importedAt ? String(obj.importedAt).slice(0, 40) : undefined,
+      });
+    }
+  }
+  return out;
+}
+
+function parseGenericScheduleMatrix(fileName: string, buffer: Buffer): {
+  columns: string[];
+  rows: BimExtractedSchedule['rows'];
+  warnings: string[];
+} {
+  const lower = fileName.toLowerCase();
+  const warnings: string[] = [];
+  let matrix: string[][] = [];
+
+  if (lower.endsWith('.csv')) {
+    matrix = parseCsvMatrix(buffer.toString('utf8'));
+  } else {
+    const sheetRows = readXlsxFirstSheetRows(buffer);
+    matrix = sheetRows.map((r) => r.cells.map((c) => String(c || '').trim()));
+  }
+
+  // Skip leading Revit title banner rows (single-cell rows before the multi-column header)
+  let headerIdx = matrix.findIndex((r) => r.filter((c) => c.trim().length > 0).length >= 2);
+  if (headerIdx < 0) headerIdx = 0;
+  const rawHeader = matrix[headerIdx] || [];
+  const columns = rawHeader
+    .map((h, i) => (h.trim() || `ستون ${i + 1}`).slice(0, 64))
+    .slice(0, 40);
+
+  if (columns.length === 0) {
+    return { columns: [], rows: [], warnings: ['سرستون معتبری در فایل جدول یافت نشد.'] };
+  }
+
+  const gidColIdx = columns.findIndex((c) => /globalid|guid|ifcguid/i.test(c));
+  const nameColIdx = columns.findIndex((c) => /^(name|family|type|mark|نام|شرح)/i.test(c));
+
+  const rows: BimExtractedSchedule['rows'] = [];
+  for (let i = headerIdx + 1; i < matrix.length && rows.length < 500; i++) {
+    const cells = matrix[i];
+    if (!cells.some((c) => c.trim().length > 0)) continue;
+    const values: Record<string, string | number | boolean> = {};
+    columns.forEach((col, cIdx) => {
+      const raw = String(cells[cIdx] ?? '').trim().slice(0, 200);
+      if (raw === '') return;
+      const numericClean = raw.replace(/,/g, '');
+      const num = Number(numericClean);
+      values[col] = numericClean !== '' && Number.isFinite(num) ? Math.round(num * 1000) / 1000 : raw;
+    });
+    if (Object.keys(values).length === 0) continue;
+    rows.push({
+      globalId: gidColIdx >= 0 && cells[gidColIdx] ? String(cells[gidColIdx]).slice(0, 64) : undefined,
+      elementName: nameColIdx >= 0 && cells[nameColIdx] ? String(cells[nameColIdx]).slice(0, 120) : undefined,
+      values,
+    });
+  }
+  if (matrix.length - (headerIdx + 1) > 500) {
+    warnings.push('برای حفظ سرعت نمایش، ۵۰۰ ردیف اول جدول بارگذاری شد.');
+  }
+  return { columns, rows, warnings };
+}
+
+const SHEET_EXT_MIME: Record<string, { fileType: ProjectFile['fileType']; mime: string }> = {
+  pdf: { fileType: 'PDF', mime: 'application/pdf' },
+  dwg: { fileType: 'DWG', mime: 'application/acad' },
+  dxf: { fileType: 'DWG', mime: 'application/dxf' },
+  png: { fileType: 'IMAGE', mime: 'image/png' },
+  jpg: { fileType: 'IMAGE', mime: 'image/jpeg' },
+  jpeg: { fileType: 'IMAGE', mime: 'image/jpeg' },
+  webp: { fileType: 'IMAGE', mime: 'image/webp' },
+  svg: { fileType: 'IMAGE', mime: 'image/svg+xml' },
+};
 
 function normalizeScope(raw: string): ScheduleOfRatesItem['scope'] {
   const s = raw.trim();
@@ -144,15 +324,24 @@ export async function POST(req: NextRequest) {
     try {
       parsedUpload = await parseMultipartStream(req, {
         maxFileBytes: maxBimBytes,
-        maxFieldBytes: 6 * 1024 * 1024, // allow clientElements JSON up to 6 MB
+        maxFieldBytes: 20 * 1024 * 1024, // allow rich clientElements + schedules JSON up to 20 MB
         computeSha256: true,
         limitExceededMessage: `حجم فایل مدل BIM نباید بیشتر از ${maxBimMb} مگابایت باشد.`,
         maxFileBytesForPart: ({ fileName, fieldsSoFar }) => {
           const lower = fileName.toLowerCase();
-          if (fieldsSoFar.action === 'import_catalog' || lower.endsWith('.xlsx') || lower.endsWith('.csv')) {
+          if (
+            fieldsSoFar.action === 'import_catalog' ||
+            fieldsSoFar.action === 'import_bim_schedule' ||
+            fieldsSoFar.action === 'attach_bim_sheet' ||
+            lower.endsWith('.xlsx') ||
+            lower.endsWith('.csv') ||
+            lower.endsWith('.pdf') ||
+            lower.endsWith('.dwg') ||
+            lower.endsWith('.dxf')
+          ) {
             return {
               maxBytes: maxCatalogBytes,
-              errorMessage: 'حجم فایل اکسل فهرست‌بها نباید بیشتر از ۵۰ مگابایت باشد.',
+              errorMessage: 'حجم فایل اکسل/PDF/DWG/شیت پیوست نباید بیشتر از ۵۰ مگابایت باشد.',
             };
           }
           return {
@@ -303,6 +492,246 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ catalog }, { status: 201 });
       }
 
+      // Action: attach_bim_sheet (PDF / DWG / DXF / PNG / JPG / WEBP / SVG linked to a BIM model version)
+      if (action === 'attach_bim_sheet') {
+        const versionId = String(parsedUpload.fields.versionId || '').trim();
+        const lower = file.fileName.toLowerCase();
+        const ext = lower.split('.').pop()?.replace(/[^a-z0-9]/g, '') || '';
+        const meta = SHEET_EXT_MIME[ext];
+        if (!meta) {
+          return NextResponse.json(
+            {
+              error:
+                'فرمت فایل شیت پشتیبانی نمی‌شود. فایل‌های PDF، DWG، DXF یا تصویر (PNG/JPG/WEBP/SVG) مجاز هستند.',
+            },
+            { status: 400 }
+          );
+        }
+        if (file.sizeBytes > maxCatalogBytes) {
+          return NextResponse.json(
+            { error: 'حجم فایل شیت نباید بیشتر از ۵۰ مگابایت باشد.' },
+            { status: 413 }
+          );
+        }
+
+        const rawCode = String(parsedUpload.fields.code || '').trim();
+        const rawTitle = String(parsedUpload.fields.title || '').trim();
+        const baseNoExt = file.fileName.replace(/\.[^.]+$/, '');
+        const codeMatch = baseNoExt.match(/^([A-Za-z]{1,4}[-.\s]?\d{2,4}[A-Za-z]?)/);
+        const sheetCode = (rawCode || codeMatch?.[1] || `SH-${String(Date.now()).slice(-3)}`).slice(0, 32);
+        const sheetTitle = (rawTitle || baseNoExt).slice(0, 140);
+        const discipline = String(parsedUpload.fields.discipline || 'Architecture').trim().slice(0, 60);
+        const scale = String(parsedUpload.fields.scale || '—').trim().slice(0, 32);
+        const linkedView = String(parsedUpload.fields.linkedView || '').trim().slice(0, 80) || undefined;
+        const notes = String(parsedUpload.fields.notes || '').trim().slice(0, 200) || undefined;
+
+        const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('sht', ext));
+        promotedKey = storageKey;
+
+        const result = await mutateDatabase((db) => {
+          const targetVer =
+            db.bimVersions.find((v) => v.projectId === projectId && v.id === versionId) ||
+            db.bimVersions.find((v) => v.projectId === projectId);
+          if (!targetVer) return null;
+
+          const bimFolder =
+            db.folders.find((f) => f.projectId === projectId && f.name.includes('BIM')) ||
+            db.folders.find((f) => f.projectId === projectId);
+
+          const fileId = `fil_${Date.now()}_${Math.random().toString(36).slice(2, 6)}_sht`;
+          db.files.unshift({
+            id: fileId,
+            projectId,
+            folderId: bimFolder?.id || '',
+            name: file.fileName,
+            fileType: meta.fileType,
+            currentVersion: 1,
+            updatedAt: now,
+            versions: [
+              {
+                version: 1,
+                fileName: file.fileName,
+                sizeBytes: file.sizeBytes,
+                mimeType: meta.mime,
+                storageKey,
+                uploadedBy: access.user.id,
+                uploadedAt: now,
+                note: `شیت پیوست مدل ${targetVer.modelName} (${sheetCode})`,
+              },
+            ],
+          });
+
+          const sheet: BimDrawingSheet = {
+            id: `sht_att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            code: sheetCode,
+            title: sheetTitle,
+            scale,
+            discipline,
+            kind: 'attached',
+            source: detectSheetSourceByFileName(file.fileName),
+            fileId,
+            fileVersion: 1,
+            fileName: file.fileName,
+            mimeType: meta.mime,
+            linkedView,
+            notes,
+            uploadedAt: now,
+          };
+          if (!targetVer.sheets) targetVer.sheets = getDefaultBimSheets(targetVer.modelName);
+          // Place newly attached real sheet at the front (replace existing attached entry with same code+file)
+          const existingIdx = targetVer.sheets.findIndex(
+            (s) => s.kind === 'attached' && s.code.toLowerCase() === sheetCode.toLowerCase() && s.fileName === file.fileName
+          );
+          if (existingIdx >= 0) targetVer.sheets[existingIdx] = sheet;
+          else targetVer.sheets.unshift(sheet);
+
+          db.auditEvents.unshift({
+            id: `aud_${Date.now()}_sht`,
+            projectId,
+            actorId: access.user.id,
+            actorLabel: access.user.fullName,
+            eventType: 'bim_updated',
+            title: 'پیوست شیت نقشه اجرایی به مدل BIM',
+            referenceLabel: `${sheetCode} — ${file.fileName} (${targetVer.modelName})`,
+            createdAt: now,
+          });
+          return { sheet, bimVersion: targetVer };
+        });
+
+        if (!result) {
+          deleteUploadedBuffer(storageKey);
+          promotedKey = null;
+          return NextResponse.json(
+            { error: 'نسخه مدل BIM مقصد برای پیوست شیت یافت نشد.' },
+            { status: 404 }
+          );
+        }
+        promotedKey = null;
+        return NextResponse.json(result, { status: 201 });
+      }
+
+      // Action: import_bim_schedule (Revit Export schedules to Excel/CSV)
+      if (action === 'import_bim_schedule') {
+        const versionId = String(parsedUpload.fields.versionId || '').trim();
+        const lower = file.fileName.toLowerCase();
+        if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+          return NextResponse.json(
+            { error: 'برای ورود جدول رویت فقط فایل‌های CSV یا XLSX پشتیبانی می‌شوند.' },
+            { status: 400 }
+          );
+        }
+        if (file.sizeBytes > maxCatalogBytes) {
+          return NextResponse.json(
+            { error: 'حجم فایل جدول نباید بیشتر از ۵۰ مگابایت باشد.' },
+            { status: 413 }
+          );
+        }
+
+        let parsedSched: ReturnType<typeof parseGenericScheduleMatrix>;
+        try {
+          const schedBuf = fs.readFileSync(file.tempPath);
+          parsedSched = parseGenericScheduleMatrix(file.fileName, schedBuf);
+        } catch {
+          return NextResponse.json(
+            { error: 'خواندن فایل جدول CSV/XLSX با خطا مواجه شد.' },
+            { status: 400 }
+          );
+        }
+        if (parsedSched.columns.length === 0 || parsedSched.rows.length === 0) {
+          return NextResponse.json(
+            {
+              error: 'هیچ ردیف معتبری از فایل جدول استخراج نشد.',
+              warnings: parsedSched.warnings,
+            },
+            { status: 400 }
+          );
+        }
+
+        const ext = lower.endsWith('.csv') ? 'csv' : 'xlsx';
+        const storageKey = promoteTempUploadToStorage(file.tempPath, createUniqueStorageKey('sch', ext));
+        promotedKey = storageKey;
+        const scheduleName = String(
+          parsedUpload.fields.scheduleName || file.fileName.replace(/\.[^.]+$/, '')
+        )
+          .trim()
+          .slice(0, 120);
+
+        const result = await mutateDatabase((db) => {
+          const targetVer =
+            db.bimVersions.find((v) => v.projectId === projectId && v.id === versionId) ||
+            db.bimVersions.find((v) => v.projectId === projectId);
+          if (!targetVer) return null;
+
+          const bimFolder =
+            db.folders.find((f) => f.projectId === projectId && f.name.includes('BIM')) ||
+            db.folders.find((f) => f.projectId === projectId);
+
+          const fileId = `fil_${Date.now()}_${Math.random().toString(36).slice(2, 6)}_sch`;
+          db.files.unshift({
+            id: fileId,
+            projectId,
+            folderId: bimFolder?.id || '',
+            name: file.fileName,
+            fileType: 'XLSX',
+            currentVersion: 1,
+            updatedAt: now,
+            versions: [
+              {
+                version: 1,
+                fileName: file.fileName,
+                sizeBytes: file.sizeBytes,
+                mimeType:
+                  ext === 'csv'
+                    ? 'text/csv; charset=utf-8'
+                    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                storageKey,
+                uploadedBy: access.user.id,
+                uploadedAt: now,
+                note: `جدول رویت پیوست مدل ${targetVer.modelName}`,
+              },
+            ],
+          });
+
+          const schedule: BimExtractedSchedule = {
+            id: `sch_file_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            name: scheduleName,
+            source: 'csv_xlsx',
+            sourceFileName: file.fileName,
+            sourceFileId: fileId,
+            sourceFileVersion: 1,
+            columns: parsedSched.columns,
+            rows: parsedSched.rows,
+            importedAt: now,
+          };
+          if (!targetVer.schedules) targetVer.schedules = [];
+          targetVer.schedules.unshift(schedule);
+
+          db.auditEvents.unshift({
+            id: `aud_${Date.now()}_sch`,
+            projectId,
+            actorId: access.user.id,
+            actorLabel: access.user.fullName,
+            eventType: 'bim_updated',
+            title: 'ورود جدول متره/رویت (CSV/XLSX) به مدل BIM',
+            referenceLabel: `${scheduleName} (${parsedSched.rows.length} ردیف)`,
+            createdAt: now,
+          });
+
+          return { schedule, warnings: parsedSched.warnings, bimVersion: targetVer };
+        });
+
+        if (!result) {
+          deleteUploadedBuffer(storageKey);
+          promotedKey = null;
+          return NextResponse.json(
+            { error: 'نسخه مدل BIM مقصد برای ورود جدول یافت نشد.' },
+            { status: 404 }
+          );
+        }
+        promotedKey = null;
+        return NextResponse.json(result, { status: 201 });
+      }
+
       // Action: upload_ifc / upload_bim (honest validation: accepts IFC; native RVT/PLN rejected with export guidance)
       const lowerName = file.fileName.toLowerCase();
       const isNativeUnsupported =
@@ -329,7 +758,16 @@ export async function POST(req: NextRequest) {
       const discipline = String(parsedUpload.fields.discipline || 'architecture') as DisciplineKey;
       const versionNote = String(parsedUpload.fields.versionNote || 'نسخه جدید مدل BIM').trim().slice(0, 200);
       const clientElementsJson = parsedUpload.fields.clientElements;
+      const clientSchedulesJson = parsedUpload.fields.clientSchedules;
+      const clientStoriesJson = parsedUpload.fields.clientStories;
       const clientSchema = String(parsedUpload.fields.schemaVersion || '').trim().slice(0, 40);
+      const clientHasQto = parsedUpload.fields.clientHasExplicitQuantities === 'true';
+      const clientHasPsets = parsedUpload.fields.clientHasPropertySets === 'true';
+      const clientUnitRaw = String(parsedUpload.fields.clientUnitDetected || '').trim();
+      const clientUnitDetected: 'm' | 'mm' | 'ft' | 'unknown' | undefined =
+        clientUnitRaw === 'm' || clientUnitRaw === 'mm' || clientUnitRaw === 'ft' || clientUnitRaw === 'unknown'
+          ? clientUnitRaw
+          : undefined;
 
       const clampCoord = (n: unknown) => {
         const num = Number(n);
@@ -345,7 +783,7 @@ export async function POST(req: NextRequest) {
         try {
           const parsedClient = JSON.parse(clientElementsJson) as BimElementQuantity[];
           if (Array.isArray(parsedClient) && parsedClient.length > 0) {
-            sanitizedClientElements = parsedClient.slice(0, 300).map((el, idx) => {
+            sanitizedClientElements = parsedClient.slice(0, 2000).map((el, idx) => {
               const dims: [number, number, number] = [
                 clampDim(el.dimensions?.[0]),
                 clampDim(el.dimensions?.[1]),
@@ -360,20 +798,41 @@ export async function POST(req: NextRequest) {
               const calc = computeElementTakeoffValue(ifcType, dims);
               const rawRot = Number(el.rotationY);
               const rotationY = Number.isFinite(rawRot) ? Math.round(rawRot * 10000) / 10000 : 0;
+              const ifcExportedValue =
+                el.ifcExportedValue !== undefined && Number.isFinite(Number(el.ifcExportedValue))
+                  ? Math.round(Number(el.ifcExportedValue) * 1000) / 1000
+                  : undefined;
+              const geometryDerivedValue =
+                el.geometryDerivedValue !== undefined && Number.isFinite(Number(el.geometryDerivedValue))
+                  ? Math.round(Number(el.geometryDerivedValue) * 1000) / 1000
+                  : calc.value;
+              const quantityDiscrepancy =
+                el.quantityDiscrepancy !== undefined && Number.isFinite(Number(el.quantityDiscrepancy))
+                  ? Math.round(Number(el.quantityDiscrepancy) * 1000) / 1000
+                  : undefined;
               return {
                 globalId: String(el.globalId || `EL_${Date.now()}_${idx}`).slice(0, 64),
                 expressId: Number.isFinite(Number(el.expressId)) ? Number(el.expressId) : idx + 1,
                 name: String(el.name || `${ifcType} #${idx + 1}`).slice(0, 120),
                 ifcType,
+                ifcTypeName: el.ifcTypeName ? String(el.ifcTypeName).slice(0, 80) : undefined,
                 storey: String(el.storey || 'طبقه همکف').slice(0, 60),
                 quantityType: el.quantityType || calc.quantityType,
                 originalUnit: el.originalUnit || calc.originalUnit,
                 normalizedUnit: el.normalizedUnit || calc.normalizedUnit,
-                value: Number.isFinite(Number(el.value)) && Number(el.value) >= 0 ? Number(el.value) : calc.value,
-                source: el.source || 'ifc_model',
+                value: Number.isFinite(Number(el.value)) && Number(el.value) >= 0 ? Math.round(Number(el.value) * 1000) / 1000 : calc.value,
+                source: el.source || (ifcExportedValue !== undefined ? 'ifc_model' : 'geometry_derived'),
                 originKind: 'ifc_reference',
                 layerId: 'lyr_ifc_ref',
                 layerName: 'مرجع IFC (فقط‌خواندنی)',
+                ifcExportedValue,
+                ifcQuantitySet: el.ifcQuantitySet ? String(el.ifcQuantitySet).slice(0, 80) : undefined,
+                ifcQuantityName: el.ifcQuantityName ? String(el.ifcQuantityName).slice(0, 64) : undefined,
+                ifcQuantities: sanitizeIfcQuantities(el.ifcQuantities),
+                ifcPropertySets: sanitizeIfcPropertySets(el.ifcPropertySets),
+                geometryDerivedValue,
+                geometryMethod: el.geometryMethod ? String(el.geometryMethod).slice(0, 60) : undefined,
+                quantityDiscrepancy,
                 position: pos,
                 dimensions: dims,
                 rotationY,
@@ -396,7 +855,39 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      let sanitizedClientSchedules: BimExtractedSchedule[] = [];
+      if (typeof clientSchedulesJson === 'string' && clientSchedulesJson.trim()) {
+        try {
+          sanitizedClientSchedules = sanitizeClientSchedules(JSON.parse(clientSchedulesJson));
+        } catch {
+          // ignore invalid schedules JSON
+        }
+      }
+
+      let sanitizedClientStories: BimStoryLevel[] = [];
+      if (typeof clientStoriesJson === 'string' && clientStoriesJson.trim()) {
+        try {
+          const parsedSt = JSON.parse(clientStoriesJson) as Array<Record<string, unknown>>;
+          if (Array.isArray(parsedSt)) {
+            sanitizedClientStories = parsedSt.slice(0, 40).map((st, idx) => ({
+              id: String(st.id || `st_ifc_${idx}`).slice(0, 32),
+              index: Number.isFinite(Number(st.index)) ? Number(st.index) : idx,
+              name: String(st.name || `طبقه ${idx + 1}`).slice(0, 60),
+              elevation: Number.isFinite(Number(st.elevation)) ? Math.round(Number(st.elevation) * 1000) / 1000 : idx * 3.2,
+              heightToNext: Number.isFinite(Number(st.heightToNext))
+                ? Math.max(1.5, Math.min(20, Math.round(Number(st.heightToNext) * 100) / 100))
+                : 3.2,
+              visible: st.visible !== false,
+            }));
+          }
+        } catch {
+          // ignore invalid stories JSON
+        }
+      }
+
       let extractedElements: BimElementQuantity[] = [];
+      let extractedStories: BimStoryLevel[] = sanitizedClientStories;
+      let extractedSchedules: BimExtractedSchedule[] = sanitizedClientSchedules;
       let schemaVersion = clientSchema || 'IFC4';
       let processingEngine: BimModelVersion['processingEngine'] = 'web_ifc';
       let sourceFormat: BimModelVersion['sourceFormat'] = 'ifc';
@@ -455,7 +946,13 @@ export async function POST(req: NextRequest) {
             fs.closeSync(fd);
           }
         }
-        const parsed = parseBimSourceFile(file.fileName, inspectBuf, sanitizedClientElements);
+        const parsed = parseBimSourceFile(file.fileName, inspectBuf, sanitizedClientElements, {
+          schedules: sanitizedClientSchedules,
+          stories: sanitizedClientStories,
+          hasExplicitQuantities: clientHasQto,
+          hasPropertySets: clientHasPsets,
+          unitDetected: clientUnitDetected,
+        });
         validationReport = {
           ...parsed.validationReport,
           checksumSha256: fullSha256,
@@ -468,6 +965,8 @@ export async function POST(req: NextRequest) {
           );
         }
         extractedElements = parsed.elements;
+        extractedStories = parsed.stories;
+        extractedSchedules = parsed.schedules;
         schemaVersion = clientSchema || parsed.schemaVersion;
         processingEngine = parsed.processingEngine;
         sourceFormat = parsed.sourceFormat;
@@ -552,6 +1051,8 @@ export async function POST(req: NextRequest) {
           byteLength: file.sizeBytes,
           validationReport,
           sheets,
+          schedules: extractedSchedules,
+          stories: extractedStories.length > 0 ? extractedStories : undefined,
           fileId: projFile.id,
           fileName: file.fileName,
           schemaVersion,
@@ -626,8 +1127,14 @@ export async function POST(req: NextRequest) {
       | 'library_delete_view'
       | 'coordinates_update_project_origin'
       | 'coordinates_update_survey'
-      | 'coordinates_rollback';
+      | 'coordinates_rollback'
+      | 'apply_sheets_manifest'
+      | 'delete_bim_sheet'
+      | 'delete_bim_schedule';
     projectId?: string;
+    manifestJson?: string;
+    sheetId?: string;
+    scheduleId?: string;
     // Save edited BIM version
     baseVersionId?: string;
     modelName?: string;
@@ -786,7 +1293,7 @@ export async function POST(req: NextRequest) {
       return Number.isFinite(num) ? Math.max(0.05, Math.min(200, Math.round(num * 100) / 100)) : 1;
     };
 
-    const sanitizedElements: BimElementQuantity[] = body.elements.slice(0, 300).map((el, idx) => {
+    const sanitizedElements: BimElementQuantity[] = body.elements.slice(0, 2000).map((el, idx) => {
       const dims: [number, number, number] = [
         clampDim(el.dimensions?.[0]),
         clampDim(el.dimensions?.[1]),
@@ -818,8 +1325,11 @@ export async function POST(req: NextRequest) {
         typeRevision: Number.isFinite(Number(el.typeRevision)) ? Number(el.typeRevision) : undefined,
         typeRevisionPolicy: el.typeRevisionPolicy === 'pinned' ? 'pinned' : el.typeRevisionPolicy === 'follow_type' ? 'follow_type' : undefined,
         ifcExportedValue: Number.isFinite(Number(el.ifcExportedValue)) ? Number(el.ifcExportedValue) : undefined,
-        ifcQuantitySet: el.ifcQuantitySet ? String(el.ifcQuantitySet).slice(0, 60) : undefined,
-        ifcQuantityName: el.ifcQuantityName ? String(el.ifcQuantityName).slice(0, 60) : undefined,
+        ifcQuantitySet: el.ifcQuantitySet ? String(el.ifcQuantitySet).slice(0, 80) : undefined,
+        ifcQuantityName: el.ifcQuantityName ? String(el.ifcQuantityName).slice(0, 64) : undefined,
+        ifcQuantities: sanitizeIfcQuantities(el.ifcQuantities),
+        ifcPropertySets: sanitizeIfcPropertySets(el.ifcPropertySets),
+        ifcTypeName: el.ifcTypeName ? String(el.ifcTypeName).slice(0, 80) : undefined,
         geometryDerivedValue: Number.isFinite(Number(el.geometryDerivedValue)) ? Number(el.geometryDerivedValue) : undefined,
         geometryMethod: el.geometryMethod ? String(el.geometryMethod).slice(0, 60) : undefined,
         quantityDiscrepancy: Number.isFinite(Number(el.quantityDiscrepancy)) ? Number(el.quantityDiscrepancy) : undefined,
@@ -929,6 +1439,7 @@ export async function POST(req: NextRequest) {
         byteLength: baseVer?.byteLength,
         validationReport: baseVer?.validationReport,
         sheets: baseVer?.sheets || getDefaultBimSheets(modelName),
+        schedules: baseVer?.schedules,
         stories: sanitizedStories || baseVer?.stories,
         fileId: baseVer?.fileId || '',
         fileName: baseVer?.fileName || `${modelName}-v${nextNum}.ifc`,
@@ -1644,6 +2155,130 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: outcome.error }, { status: outcome.status });
     }
     return NextResponse.json(outcome);
+  }
+
+  if (body.action === 'apply_sheets_manifest') {
+    if (!body.manifestJson?.trim()) {
+      return NextResponse.json({ error: 'محتوای فایل sheets.json الزامی است.' }, { status: 400 });
+    }
+    const parsedManifest = parseSheetsManifestJson(body.manifestJson);
+    if (parsedManifest.sheets.length === 0) {
+      return NextResponse.json(
+        {
+          error: parsedManifest.warnings[0] || 'هیچ شیت معتبری در فایل sheets.json یافت نشد.',
+          warnings: parsedManifest.warnings,
+        },
+        { status: 400 }
+      );
+    }
+
+    const result = await mutateDatabase((db) => {
+      const targetVer =
+        db.bimVersions.find((v) => v.projectId === body.projectId && v.id === body.versionId) ||
+        db.bimVersions.find((v) => v.projectId === body.projectId);
+      if (!targetVer) return null;
+
+      if (!targetVer.sheets) targetVer.sheets = getDefaultBimSheets(targetVer.modelName);
+      const projectFiles = db.files.filter((f) => f.projectId === body.projectId);
+
+      const linkedSheets: BimDrawingSheet[] = [];
+      for (const item of parsedManifest.sheets) {
+        const lowerFile = item.file.toLowerCase();
+        const existingAttached = targetVer.sheets.find(
+          (s) =>
+            s.kind === 'attached' &&
+            ((lowerFile && s.fileName?.toLowerCase() === lowerFile) ||
+              s.code.toLowerCase() === item.code.toLowerCase())
+        );
+        const matchingProjectFile = lowerFile
+          ? projectFiles.find((f) => f.name.toLowerCase() === lowerFile)
+          : undefined;
+        const matchedVer = matchingProjectFile?.versions.find(
+          (v) => v.version === matchingProjectFile.currentVersion
+        ) || matchingProjectFile?.versions[0];
+
+        if (existingAttached) {
+          existingAttached.code = item.code;
+          existingAttached.title = item.title;
+          existingAttached.discipline = item.discipline;
+          if (item.scale !== '—') existingAttached.scale = item.scale;
+          if (item.linkedView) existingAttached.linkedView = item.linkedView;
+          if (item.notes) existingAttached.notes = item.notes;
+          linkedSheets.push(existingAttached);
+        } else {
+          const newEntry: BimDrawingSheet = {
+            id: `sht_m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            code: item.code,
+            title: item.title,
+            scale: item.scale,
+            discipline: item.discipline,
+            kind: 'attached',
+            source: item.file ? detectSheetSourceByFileName(item.file) : 'attached_pdf',
+            fileId: matchingProjectFile?.id,
+            fileVersion: matchedVer?.version,
+            fileName: item.file || undefined,
+            mimeType: matchedVer?.mimeType,
+            linkedView: item.linkedView,
+            notes: item.notes || (!matchingProjectFile && item.file ? `در انتظار آپلود فایل ${item.file}` : undefined),
+            uploadedAt: now,
+          };
+          targetVer.sheets.unshift(newEntry);
+          linkedSheets.push(newEntry);
+        }
+      }
+
+      db.auditEvents.unshift({
+        id: `aud_${Date.now()}_sm`,
+        projectId: body.projectId!,
+        actorId: access.user.id,
+        actorLabel: access.user.fullName,
+        eventType: 'bim_updated',
+        title: 'اعمال فهرست شیت‌ها از sheets.json',
+        referenceLabel: `${linkedSheets.length} شیت برای ${targetVer.modelName}`,
+        createdAt: now,
+      });
+
+      return { bimVersion: targetVer, linkedCount: linkedSheets.length, warnings: parsedManifest.warnings };
+    });
+
+    if (!result) return NextResponse.json({ error: 'نسخه مدل BIM یافت نشد.' }, { status: 404 });
+    return NextResponse.json(result);
+  }
+
+  if (body.action === 'delete_bim_sheet') {
+    if (!body.sheetId) {
+      return NextResponse.json({ error: 'شناسه شیت الزامی است.' }, { status: 400 });
+    }
+    const updated = await mutateDatabase((db) => {
+      const targetVer =
+        db.bimVersions.find((v) => v.projectId === body.projectId && v.id === body.versionId) ||
+        db.bimVersions.find((v) => v.projectId === body.projectId);
+      if (!targetVer || !targetVer.sheets) return null;
+      const idx = targetVer.sheets.findIndex((s) => s.id === body.sheetId && s.kind === 'attached');
+      if (idx < 0) return null;
+      targetVer.sheets.splice(idx, 1);
+      return targetVer;
+    });
+    if (!updated) return NextResponse.json({ error: 'شیت پیوست یافت نشد.' }, { status: 404 });
+    return NextResponse.json({ bimVersion: updated });
+  }
+
+  if (body.action === 'delete_bim_schedule') {
+    if (!body.scheduleId) {
+      return NextResponse.json({ error: 'شناسه جدول الزامی است.' }, { status: 400 });
+    }
+    const updated = await mutateDatabase((db) => {
+      const targetVer =
+        db.bimVersions.find((v) => v.projectId === body.projectId && v.id === body.versionId) ||
+        db.bimVersions.find((v) => v.projectId === body.projectId);
+      if (!targetVer || !targetVer.schedules) return null;
+      const idx = targetVer.schedules.findIndex((s) => s.id === body.scheduleId);
+      if (idx < 0) return null;
+      targetVer.schedules.splice(idx, 1);
+      return targetVer;
+    });
+    if (!updated) return NextResponse.json({ error: 'جدول یافت نشد.' }, { status: 404 });
+    return NextResponse.json({ bimVersion: updated });
   }
 
   return NextResponse.json({ error: 'عملیات BIM نامعتبر است.' }, { status: 400 });

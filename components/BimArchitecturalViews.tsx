@@ -13,6 +13,12 @@ import {
   ZoomOut,
   Maximize,
   Eye,
+  Upload,
+  Download,
+  ExternalLink,
+  Trash2,
+  AlertTriangle,
+  FolderOpen,
 } from 'lucide-react';
 import type {
   BimDrawingSheet,
@@ -36,6 +42,7 @@ import {
   type SnapResult,
 } from '@/lib/bimCad';
 import { computeElementTakeoffValue } from '@/lib/bim';
+import { REVIT_NO_SHEETS_INFO } from '@/lib/ifcSemantics';
 import { normalizeEngineeringDigits, threeToCanonical, type Vec3 } from '@/lib/bimCoordinates';
 import type { SketchUpSectionState } from './BimThreeViewer';
 import { formatJalaliShort, toPersianDigits } from '@/lib/jalali';
@@ -75,6 +82,11 @@ interface BimArchitecturalViewsProps {
   onAddElements?: (els: BimElementQuantity[]) => void;
   onChangeViewMode?: (mode: ArchitecturalViewMode) => void;
   onCursorCoordsChange?: (info: { x: number; y: number; z: number; snapLabel: string }) => void;
+  canManageSheets?: boolean;
+  busySheets?: boolean;
+  onAttachSheetFile?: (file: File) => void;
+  onApplySheetsManifestFile?: (file: File) => void;
+  onDeleteSheet?: (sheetId: string) => void;
 }
 
 interface HitItem {
@@ -1067,11 +1079,18 @@ export function BimArchitecturalViews({
   onAddElement,
   onAddElements,
   onCursorCoordsChange,
+  canManageSheets = false,
+  busySheets = false,
+  onAttachSheetFile,
+  onApplySheetsManifestFile,
+  onDeleteSheet,
 }: BimArchitecturalViewsProps) {
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sheetPlanRef = useRef<HTMLCanvasElement | null>(null);
   const sheetSecRef = useRef<HTMLCanvasElement | null>(null);
   const sheetElevRef = useRef<HTMLCanvasElement | null>(null);
+  const attachSheetInputRef = useRef<HTMLInputElement | null>(null);
+  const manifestInputRef = useRef<HTMLInputElement | null>(null);
   const hitsRef = useRef<HitItem[]>([]);
   const transformRef = useRef<PlanTransform | null>(null);
   const panDragRef = useRef<{ active: boolean; sx: number; sy: number; px: number; py: number }>({
@@ -1102,7 +1121,7 @@ export function BimArchitecturalViews({
   const [sectionAxis, setSectionAxis] = useState<'AA' | 'BB'>('AA');
   const [cutOffset, setCutOffset] = useState<number>(0);
   const [elevAxis, setElevAxis] = useState<'AA' | 'BB'>('AA');
-  const [activeSheetCode, setActiveSheetCode] = useState<string>('A-001');
+  const [activeSheetId, setActiveSheetId] = useState<string>('');
 
   // True CAD Zoom & Pan state for 2D Plan View
   const [zoom, setZoom] = useState<number>(1);
@@ -1173,8 +1192,15 @@ export function BimArchitecturalViews({
     ];
   }, [version.sheets]);
 
+  const selectedSheetObj =
+    sheets.find((s) => s.id === activeSheetId) ||
+    sheets.find((s) => s.kind === 'attached') ||
+    sheets.find((s) => s.code === 'A-001') ||
+    sheets[sheets.length - 1];
+  const isAttachedSheetSelected = Boolean(selectedSheetObj?.kind === 'attached');
+
   useEffect(() => {
-    if (mode === 'sheet') {
+    if (mode === 'sheet' && !isAttachedSheetSelected) {
       if (sheetPlanRef.current) {
         renderPlanCanvas(
           sheetPlanRef.current,
@@ -1263,6 +1289,7 @@ export function BimArchitecturalViews({
     }
   }, [
     mode,
+    isAttachedSheetSelected,
     visibleElements,
     traceElements,
     stories,
@@ -1603,20 +1630,68 @@ export function BimArchitecturalViews({
   };
 
   if (mode === 'sheet') {
-    const selectedSheet = sheets.find((s) => s.code === activeSheetCode) || sheets[sheets.length - 1];
+    const selectedSheet = selectedSheetObj;
+    const attachedSheets = sheets.filter((s) => s.kind === 'attached');
+    const generatedSheets = sheets.filter((s) => s.kind !== 'attached');
+    const sheetDownloadUrl =
+      selectedSheet.fileId && selectedSheet.fileVersion
+        ? `/api/files/${encodeURIComponent(selectedSheet.fileId)}?version=${selectedSheet.fileVersion}`
+        : selectedSheet.fileId
+          ? `/api/files/${encodeURIComponent(selectedSheet.fileId)}`
+          : null;
+    const sheetInlineUrl = sheetDownloadUrl ? `${sheetDownloadUrl}&inline=1` : null;
+    const extLower = (selectedSheet.fileName || '').split('.').pop()?.toLowerCase() || '';
+    const isPdf = selectedSheet.source === 'attached_pdf' || extLower === 'pdf';
+    const isSafeInlineImage =
+      selectedSheet.source === 'attached_image' &&
+      ['png', 'jpg', 'jpeg', 'webp'].includes(extLower);
+
     return (
-      <div className="bg-white border-2 border-[#0F2537] rounded-xl overflow-hidden shadow-sm">
+      <div
+        data-testid="bim-sheets-panel"
+        className="bg-white border-2 border-[#0F2537] rounded-xl overflow-hidden shadow-sm h-full flex flex-col"
+      >
+        {attachedSheets.length === 0 && (
+          <div
+            data-testid="no-attached-sheets-banner"
+            className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2 print:hidden"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              {REVIT_NO_SHEETS_INFO}
+            </span>
+          </div>
+        )}
+
         <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <FileText className="w-4 h-4 text-[#0E7C7B]" />
             <span className="text-xs font-bold text-[#0F2537]">شیت‌های اجرایی (Layout Book):</span>
-            {sheets.map((s) => (
+            {attachedSheets.map((s) => (
               <button
-                key={s.code}
+                key={s.id}
                 type="button"
-                onClick={() => setActiveSheetCode(s.code)}
+                data-testid={`sheet-tab-${s.code}`}
+                onClick={() => setActiveSheetId(s.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 ${
+                  selectedSheet.id === s.id
+                    ? 'bg-[#0F2537] text-white border-[#0F2537]'
+                    : 'bg-[#E6F6F3] text-[#0B5D56] border-[#0E7C7B]/40 hover:bg-[#d4f0ea]'
+                }`}
+              >
+                <span className="font-mono text-[10px] uppercase opacity-80" dir="ltr">
+                  {(s.fileName?.split('.').pop() || 'PDF')}
+                </span>
+                <span>{s.code} · {s.title.split('—')[0].trim()}</span>
+              </button>
+            ))}
+            {generatedSheets.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setActiveSheetId(s.id)}
                 className={`px-2.5 py-1 rounded-md text-xs font-semibold border ${
-                  selectedSheet.code === s.code
+                  selectedSheet.id === s.id
                     ? 'bg-[#0E7C7B] text-white border-[#0E7C7B]'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
@@ -1625,17 +1700,167 @@ export function BimArchitecturalViews({
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F2537] text-white text-xs font-semibold hover:bg-slate-800"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>چاپ / خروجی PDF شیت</span>
-          </button>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {canManageSheets && onAttachSheetFile && (
+              <>
+                <input
+                  ref={attachSheetInputRef}
+                  data-testid="attach-sheet-file-input"
+                  type="file"
+                  accept=".pdf,.dwg,.dxf,.png,.jpg,.jpeg,.webp,.svg"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) onAttachSheetFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={busySheets}
+                  data-testid="attach-sheet-btn"
+                  onClick={() => attachSheetInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#0E7C7B] bg-white text-[#0E7C7B] text-xs font-bold hover:bg-[#E6F6F3] disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>پیوست PDF / DWG</span>
+                </button>
+              </>
+            )}
+            {canManageSheets && onApplySheetsManifestFile && (
+              <>
+                <input
+                  ref={manifestInputRef}
+                  data-testid="attach-sheets-manifest-input"
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) onApplySheetsManifestFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={busySheets}
+                  onClick={() => manifestInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
+                  <span>sheets.json</span>
+                </button>
+              </>
+            )}
+            {!isAttachedSheetSelected && (
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F2537] text-white text-xs font-semibold hover:bg-slate-800"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>چاپ / خروجی PDF شیت</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="p-4 space-y-4">
+        {isAttachedSheetSelected ? (
+          <div className="flex-1 min-h-0 flex flex-col p-4 gap-3 overflow-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono font-bold text-[#0F2537]" dir="ltr">{selectedSheet.code}</span>
+                <span className="font-bold text-[#0F2537]">{selectedSheet.title}</span>
+                <span className="rounded bg-white border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600">
+                  {selectedSheet.discipline}
+                </span>
+                {selectedSheet.scale && selectedSheet.scale !== '—' && (
+                  <span className="font-mono text-[11px] text-slate-500" dir="ltr">SCALE {selectedSheet.scale}</span>
+                )}
+                {selectedSheet.fileName && (
+                  <span className="font-mono text-[11px] text-slate-500" dir="ltr">{selectedSheet.fileName}</span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {sheetInlineUrl && isPdf && (
+                  <a
+                    href={sheetInlineUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>باز کردن در تب جدید</span>
+                  </a>
+                )}
+                {sheetDownloadUrl && (
+                  <a
+                    href={sheetDownloadUrl}
+                    download={selectedSheet.fileName || `${selectedSheet.code}.pdf`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0E7C7B] text-white font-bold hover:bg-[#0A6261]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>دانلود فایل</span>
+                  </a>
+                )}
+                {canManageSheets && onDeleteSheet && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSheet(selectedSheet.id)}
+                    className="p-1.5 rounded-md border border-rose-200 text-rose-600 hover:bg-rose-50"
+                    title="حذف شیت پیوست"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {sheetInlineUrl && isPdf ? (
+              <iframe
+                title={selectedSheet.title}
+                src={sheetInlineUrl}
+                className="w-full flex-1 min-h-[420px] rounded-lg border border-slate-300 bg-slate-100"
+              />
+            ) : sheetInlineUrl && isSafeInlineImage ? (
+              <div className="flex-1 min-h-[360px] rounded-lg border border-slate-300 bg-slate-50 flex items-center justify-center p-4 overflow-auto">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={sheetInlineUrl}
+                  alt={selectedSheet.title}
+                  className="max-w-full max-h-[600px] object-contain shadow-sm"
+                />
+              </div>
+            ) : (
+              <div className="flex-1 min-h-[260px] rounded-lg border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center p-8 text-center gap-2">
+                <FileText className="w-9 h-9 text-[#0E7C7B]" />
+                <div className="font-bold text-sm text-[#0F2537]">
+                  {sheetDownloadUrl
+                    ? `فایل ${selectedSheet.fileName || selectedSheet.code} آماده دریافت است`
+                    : `شیت «${selectedSheet.title}» از sheets.json ثبت شده اما فایل آن هنوز آپلود نشده است`}
+                </div>
+                <p className="text-xs text-slate-500 max-w-md">
+                  {selectedSheet.notes ||
+                    (extLower === 'dwg' || extLower === 'dxf'
+                      ? 'فایل‌های CAD (DWG/DXF) برای مشاهده در AutoCAD یا نرم‌افزارهای نقشه دانلود می‌شوند.'
+                      : 'با دکمه «پیوست PDF / DWG» فایل نقشه متناظر را آپلود کنید تا به این شیت لینک شود.')}
+                </p>
+                {!sheetDownloadUrl && canManageSheets && onAttachSheetFile && (
+                  <button
+                    type="button"
+                    onClick={() => attachSheetInputRef.current?.click()}
+                    className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0E7C7B] text-white text-xs font-bold hover:bg-[#0A6261]"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>آپلود فایل {selectedSheet.fileName || ''}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+        <div className="p-4 space-y-4 overflow-auto flex-1">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-7 border border-slate-300 rounded-lg overflow-hidden">
               <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-300 flex items-center justify-between text-[11px] font-bold text-[#0F2537]">
@@ -1726,6 +1951,7 @@ export function BimArchitecturalViews({
             </div>
           </div>
         </div>
+        )}
       </div>
     );
   }
